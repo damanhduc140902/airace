@@ -210,9 +210,14 @@ The full sweep, and why 0.20 is the right choice when only latency is scored, is
 | **Scheduling** | CUDA graphs for the recurrent layers, a cache checkpoint at the end of each prompt, and a fix that made CPU offloading work at all for this model. | [SYSTEMS.md](airace/docs/SYSTEMS.md) |
 
 Our code lives in `vllm/airace/` and `airace/`. The engine is upstream v0.28.0 with small marked edits in
-24 files: `grep -rn "\[airace\]" .` finds every one, and [CHANGES.md](airace/docs/CHANGES.md) explains each
-of them. [BENCHMARK.md](airace/docs/BENCHMARK.md) covers how to reproduce a number and how far it can be
-trusted.
+25 files, and this lists every one:
+
+```bash
+grep -rln "\[airace\]" vllm setup.py docker cmake --exclude-dir=airace --exclude-dir=__pycache__
+```
+
+[CHANGES.md](airace/docs/CHANGES.md) explains each of them, and
+[BENCHMARK.md](airace/docs/BENCHMARK.md) covers how to reproduce a number and how far it can be trusted.
 
 ```plain
 airace/

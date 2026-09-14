@@ -2,11 +2,12 @@
 
 Our code lives in **`vllm/airace/`** (new package), **`airace/`** (proxy, scripts, tools, docs) and
 **`third_party/vllm-flash-attn/`** (the attention kernel). The engine itself is upstream v0.28.0 with small
-call sites in 24 files under `vllm/`, plus three build files. Every one of them is marked:
+call sites in 22 files under `vllm/`, plus three build files (`setup.py`, `docker/Dockerfile` and
+`cmake/external_projects/vllm_flash_attn.cmake`). All 25 are marked, and the two commands agree:
 
 ```bash
-git diff v0.28.0 --stat -- vllm/      # what we touched
-grep -rn "\[airace\]" vllm/           # every call site
+git diff v0.28.0 --name-only -- vllm/ setup.py docker/Dockerfile cmake/   # what we touched
+grep -rln "\[airace\]" vllm setup.py docker cmake      --exclude-dir=airace --exclude-dir=__pycache__                        # every call site
 ```
 
 Each feature has an environment switch (listed at the top of `vllm/airace/__init__.py`), so an ablation
