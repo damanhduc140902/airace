@@ -265,16 +265,16 @@ public:
     }
   }
 
-  // Xem chu thich dau file. Khai bao o day vi ca ProducerPipeline lan
-  // ConsumerPipeline deu co kHasInputScale; chi producer moi co wait_stage nay.
+  // See the comment at the top of the file. Declared here because both ProducerPipeline
+  // and ConsumerPipeline have kHasInputScale; only the producer has this wait_stage.
   static constexpr bool kOnlyFirstWarpLoads =
       Ctx::kUseWarpSpec && Ctx::kIsDenseGemm && !kHasInputScale &&
       !kUseCpAsync && kNumLoadThreads > 32;
 
   CUDA_INLINE void wait_stage(uint32_t stage_id) {
-    // Chi warp 0 spin tren mbarrier; 3 warp con lai chan ngay tai bar.sync ben
-    // duoi. bar.sync la lenh CHAN nen warp bi treo o do khong phat lenh nao,
-    // khac han vong spin. bar.sync chi mo khi warp 0 da vuot qua mbarrier.
+    // Only warp 0 spins on the mbarrier; the other 3 warps block right at the bar.sync
+    // below. bar.sync BLOCKS, so a warp parked there issues no instructions at all,
+    // unlike a spin loop. bar.sync opens only once warp 0 has passed the mbarrier.
     if (!kOnlyFirstWarpLoads || ctx.load_thread_id() < 32) {
       mbarrier_wait(&ctx.smem.math_mbar[stage_id], phases[stage_id], "Humming producer waiting for math stage");
       phases[stage_id] ^= 1;

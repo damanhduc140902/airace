@@ -145,10 +145,10 @@ public:
     }
 
     wgmma_commit();
-    // run(i) doc regs_b[i%2]; transform_b ngay sau do ghi regs_b[(i+1)%2], la
-    // dung dem ma nhom wgmma i-1 doc. Nen chi can nhom i-1 xong, nhom i van co
-    // the con bay -> wait<1>. Vong cuoi cua stage van rut can ve 0 de moi loi
-    // ra khoi vong lap (epilogue doc regs_c) deu an toan.
+    // run(i) reads regs_b[i%2]; the next transform_b writes regs_b[(i+1)%2],
+    // exactly the buffer that wgmma group i-1 reads. So only group i-1 has to be
+    // complete; group i can still be in flight -> wait<1>. A stage's last iteration
+    // still drains to 0, so every loop exit (the epilogue reads regs_c) is safe.
     if constexpr (kUsePackedKLayout) {
       wgmma_wait<0>();
     } else {

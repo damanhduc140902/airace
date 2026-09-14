@@ -180,7 +180,7 @@
 #else
   #define VCOLMAJOR_SWITCH BOOL_SWITCH
 #endif
-// D9: luon bat V_colmajor (fork vLLM tat bang macro -> descriptor TMA dung nhanh row-major, sai)
+// D9: always enable V_colmajor (the vLLM fork disables it with a macro -> the TMA descriptor is built on the row-major branch, which is wrong)
 #undef VCOLMAJOR_SWITCH
 #define VCOLMAJOR_SWITCH BOOL_SWITCH
 

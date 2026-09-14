@@ -13,7 +13,7 @@ source "$ROOT/airace/scripts/config.sh"
 TAG="${1:?usage: bench.sh <TAG>}"
 OUT="$ROOT/airace/results/$TAG"
 CONCURRENCY="${CONCURRENCY:-20}"; MAX_CONTEXT_LENGTH="${MAX_CONTEXT_LENGTH:-500000}"; SEED="${SEED:-20260707}"
-DURATION="${DURATION:-900}"; AIPERF="${AIPERF:-/mnt/myvolumea/bench/venv/bin/aiperf}"
+DURATION="${DURATION:-900}"; AIPERF="${AIPERF:-aiperf}"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
 [ "$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 "http://127.0.0.1:$FRONT/health")" = 200 ] \

@@ -59,7 +59,7 @@ constexpr std::tuple<int, int, bool, bool> tile_size_fwd_sm90(
             } else if (headdim <= 192) {
                 return {64, 96, true, true};
             } else {
-                return {64, 128, true, true};  // evo1: hd256 fp8 decode, 1 MMA WG, cung inner loop voi tile 128x128
+                return {64, 128, true, true};  // evo1: hd256 fp8 decode, 1 MMA WG, same inner loop as the 128x128 tile
             }
         } else {
             // Prefill tiles — two-level accumulation needs smaller tiles to reduce

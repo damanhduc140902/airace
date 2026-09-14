@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""bitwise_check.py - cung MOT bo K/V logic, so sanh output FA3 giua layout packed (transpose trong kernel) va colmajor_perm (D9)
-voi cung .so (d9 ho tro ca 2 layout). Ky vong: BITWISE bang nhau (cung P fp8, cung thu tu k trong wgmma, chi khac cach V toi smem).
-Chay trong image vllm 0.28 voi .so d9 mount de:  python3 /w/bitwise_check.py
+"""bitwise_check.py - on one and the SAME logical K/V set, compares FA3 output between the packed layout (transpose inside the kernel) and colmajor_perm (D9)
+using the same .so (d9 supports both layouts). Expectation: BITWISE identical (same P fp8, same k order inside the wgmma, only the path V takes to smem differs).
+Run inside the vllm 0.28 image with the d9 .so mounted:  python3 /w/bitwise_check.py
 """
 import sys
 import torch
@@ -38,18 +38,18 @@ def run(ql, sl, N, seed):
     g0 = torch.Generator(device=DEV).manual_seed(seed)
     nb = (sl + N - 1) // N + 1
     q = (torch.randn(ql, HQ, D, generator=g0, device=DEV, dtype=torch.bfloat16) * 0.5).to(FP8)
-    K = (torch.randn(nb, N, HK, D, generator=g0, device=DEV, dtype=torch.bfloat16) * 0.5).to(FP8)  # logic (block, token, h, d)
+    K = (torch.randn(nb, N, HK, D, generator=g0, device=DEV, dtype=torch.bfloat16) * 0.5).to(FP8)  # logical (block, token, h, d)
     V = (torch.randn(nb, N, HK, D, generator=g0, device=DEV, dtype=torch.bfloat16) * 0.5).to(FP8)
     # packed: (nb, N, HK, 2D) K | V
     kv = torch.empty(nb, N, HK, 2 * D, device=DEV, dtype=FP8)
     kv[..., :D] = K
     kv[..., D:] = V
     k_p, v_p = kv[..., :D], kv[..., D:]
-    # colmajor_perm: slab HND (nb, HK, N*2D): K [N, D] roi Vt_pre [D, N] voi Vt_pre[f(d)][g(n)] = V[n][d]
+    # colmajor_perm: slab HND (nb, HK, N*2D): K [N, D] then Vt_pre [D, N] with Vt_pre[f(d)][g(n)] = V[n][d]
     f, gg = perm_idx(N)
     slab = torch.empty(nb, HK, N * 2 * D, device=DEV, dtype=FP8)
     slab[:, :, : N * D] = K.permute(0, 2, 1, 3).reshape(nb, HK, N * D)
-    Vt = V.permute(0, 2, 3, 1)  # (nb, HK, D, N) logic [d][n]
+    Vt = V.permute(0, 2, 3, 1)  # (nb, HK, D, N) logical [d][n]
     Vt_pre = torch.empty(nb, HK, D, N, device=DEV, dtype=FP8)
     Vt_pre[:, :, f[:, None], gg[None, :]] = Vt  # Vt_pre[f(d)][g(n)] = V[n][d]
     slab[:, :, N * D:] = Vt_pre.reshape(nb, HK, D * N)

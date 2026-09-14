@@ -19,6 +19,7 @@ Every change is marked with the string "[airace]" in the source and listed in
 airace/docs/CHANGES.md.
 
   cmake/external_projects/vllm_flash_attn.cmake
+  docker/Dockerfile
   setup.py
   vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py
   vllm/model_executor/layers/logits_processor.py

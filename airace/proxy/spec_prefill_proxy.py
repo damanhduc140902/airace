@@ -89,10 +89,15 @@ import zlib
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 
-_ID_RE = re.compile(r"\d|[A-Z]{2,}[-_0-9A-Z]*|[/\\][\w.-]+|`|[=:]\s*\S")   # so, ma in hoa, duong dan, code
+_ID_RE = re.compile(r"\d|[A-Z]{2,}[-_0-9A-Z]*|[/\\][\w.-]+|`|[=:]\s*\S")   # numbers, upper-case codes, paths, code
 
 import aiohttp
 from aiohttp import web
+
+try:                       # [airace] serving console at GET / - see airace/proxy/dashboard.py
+    import dashboard as _dashboard
+except Exception as _dash_err:
+    _dashboard, _dash_err = None, _dash_err
 
 BACKEND = os.environ.get("BACKEND", "http://127.0.0.1:8001")
 PORT = int(os.environ.get("PORT", "8000"))
@@ -111,50 +116,50 @@ ATTN_QTOK = int(os.environ.get("ATTN_QTOK", "256"))
 ATTN_WINDOW = int(os.environ.get("ATTN_WINDOW", "8192"))
 ATTN_BATCH = int(os.environ.get("ATTN_BATCH", "4"))
 ATTN_POOL = int(os.environ.get("ATTN_POOL", "0"))
-# --- v3 (scorer nhanh hon, cung ket qua) ---
-SC_ASYNC = os.environ.get("SC_ASYNC", "1") == "1"          # xep GPU truoc, dem token 27B trong luc GPU chay, sync 1 lan
-SC_SPEC = float(os.environ.get("SC_SPEC", "1.25"))        # >0: xep GPU truoc n_tokens(27B) khi token 0.5B >= SC_SPEC x MIN; 0 = tat
-SC_TRIM = os.environ.get("SC_TRIM", "1") == "1"            # bo forward tang cuoi duoc cham + norm cuoi
-SC_LAZY_TERMS = os.environ.get("SC_LAZY_TERMS", "1") == "1"  # BM25 term/df cho refill tinh o thread nen
-SC_NOPACK = os.environ.get("SC_NOPACK", "1") == "1"        # bo kiem tra packed-sequence cua HF (find_packed_sequence_indices: .max()==0 -> sync GPU moi forward; voi 1 chuoi/hang luon None)
-SC_THREADS = os.environ.get("SC_THREADS", "1") == "1"      # dem token 27B (ca van ban + tung don vi) o 2 thread rieng, 2 instance tokenizer rieng, song song voi tok_s + xep GPU
-# v4 (duc-lab-10-9): SC_SCALE_TOK (bo tokenizer 27B tung don vi, uoc tu 0.5B), SC_TERMS_ON_DEMAND (khong tinh BM25 term nen), SC_GC (gc.freeze + nguong gen2 cao)
+# --- v3 (faster scorer, same result) ---
+SC_ASYNC = os.environ.get("SC_ASYNC", "1") == "1"          # queue the GPU work first, count the 27B tokens while the GPU runs, sync once
+SC_SPEC = float(os.environ.get("SC_SPEC", "1.25"))        # >0: queue the GPU work before n_tokens(27B) is known, once the 0.5B count >= SC_SPEC x MIN; 0 = off
+SC_TRIM = os.environ.get("SC_TRIM", "1") == "1"            # skip the forward of the last scored layer + the final norm
+SC_LAZY_TERMS = os.environ.get("SC_LAZY_TERMS", "1") == "1"  # BM25 terms/df for refill are computed in a background thread
+SC_NOPACK = os.environ.get("SC_NOPACK", "1") == "1"        # skip HF's packed-sequence check (find_packed_sequence_indices: .max()==0 -> a GPU sync on every forward; with one sequence per row it is always None)
+SC_THREADS = os.environ.get("SC_THREADS", "1") == "1"      # count the 27B tokens (whole text + each unit) in 2 separate threads with 2 separate tokenizer instances, in parallel with tok_s + the GPU launch
+# v4 (duc-lab-10-9): SC_SCALE_TOK (drop the per-unit 27B tokenizer, estimate from the 0.5B counts), SC_TERMS_ON_DEMAND (no background BM25 terms), SC_GC (gc.freeze + high gen-2 threshold)
 SC_SCALE_TOK = os.environ.get("SC_SCALE_TOK", "1") == "1"
 SC_TERMS_ON_DEMAND = os.environ.get("SC_TERMS_ON_DEMAND", "1") == "1"
 SC_GC = os.environ.get("SC_GC", "0") == "1"
-# v5: CUDA graph cho scorer (xem dau file). SC_GRAPH_HCHUNK: so nhom head khi tinh logits [B,H/hc,Qm,W] fp32 (giam bo nho tam). SC_SDPA: ep backend SDPA (cudnn|flash|"").
+# v5: CUDA graph for the scorer (see the top of the file). SC_GRAPH_HCHUNK: number of head groups when computing the logits [B,H/hc,Qm,W] in fp32 (bounds the temporary memory). SC_SDPA: force an SDPA backend (cudnn|flash|"").
 SC_GRAPH = os.environ.get("SC_GRAPH", "1") == "1"
 SC_GRAPH_HCHUNK = int(os.environ.get("SC_GRAPH_HCHUNK", "2"))
-# v5.1: cua so CUOI (ngan hon ATTN_WINDOW, luon 1 hang) dung graph B=1 voi cua so bucket nho nhat >= wl -> bot GPU pad (13k: cua so 4.8k chay 8.4k -> 6.1k). "" = tat.
-SC_GRAPH_TAIL = [int(x) for x in os.environ.get("SC_GRAPH_TAIL", "").split(",") if x.strip()]   # mac dinh TAT (ban bench best109_p5l69 khong co); bat: "2048,4096,6144"
+# v5.1: the LAST window (shorter than ATTN_WINDOW, always 1 row) uses the B=1 graph with the smallest bucket window >= wl -> less GPU padding (13k: a 4.8k window ran as 8.4k -> 6.1k). "" = off.
+SC_GRAPH_TAIL = [int(x) for x in os.environ.get("SC_GRAPH_TAIL", "").split(",") if x.strip()]   # default OFF (the benchmarked best109_p5l69 build did not have it); to enable: "2048,4096,6144"
 SC_SDPA = os.environ.get("SC_SDPA", "")
-import gc      # gom hang xom: diem don vi = max trong +-POOL don vi (giu ngu canh lien tuc)
+import gc      # neighbour pooling: a unit's score = max over +-POOL units (keeps the kept context contiguous)
 # --- v2 ---
-# Query cho scorer khi message user dang cat CHINH LA message cuoi: dau ngan (huong dan nhiem vu) + duoi ngan (cau hoi).
-# unit_attention lay TRUNG BINH attention tren 256 token query cuoi -> query phai NGAN va dung phan mo ta nhiem vu, khong duoc lan
-# vao noi dung: v2.0 dung duoi 1500 ky tu (chua ~200 token noi dung) lam RULER niah_multivalue 98 -> 41, vt 96 -> 68 @32k KEEP 0.3.
-# Cu (prune_proxy.py) = HEAD 1500 + TAIL 0. v2.1 mac dinh HEAD 500 + TAIL 300.
+# Query for the scorer when the user message being pruned IS the last message: a short head (the task instructions) + a short tail (the question).
+# unit_attention AVERAGES the attention over the last 256 query tokens -> the query must be SHORT and must be the task description, it must not spill
+# into the content: v2.0 used the last 1500 characters (about 200 tokens of content) and took RULER niah_multivalue 98 -> 41, vt 96 -> 68 @32k KEEP 0.3.
+# The old one (prune_proxy.py) = HEAD 1500 + TAIL 0. v2.1 defaults to HEAD 500 + TAIL 300.
 QUERY_SELF_HEAD = int(os.environ.get("QUERY_SELF_HEAD", "500"))
 QUERY_SELF_TAIL = int(os.environ.get("QUERY_SELF_TAIL", "300"))
 REFILL_TOKENS = int(os.environ.get("REFILL_TOKENS", "768"))
 REFILL_ROLES = set(x for x in os.environ.get("REFILL_ROLES", "user").split(",") if x)
 REFILL_CTX = int(os.environ.get("REFILL_CTX", "1"))
 REFILL_QUERY_CHARS = int(os.environ.get("REFILL_QUERY_CHARS", "2000"))
-# v2.2 GATE HINH DANG cua "cau hoi" (bench BTC keep03_v2: refill ban 333/477 request, 295 la user message NHIEU DONG = tool output dan vao,
-# 16 code 1 dong, chi 4 co '?'; kv computed 2.9k -> 7.8k token/request, ERS 0.8404 -> 0.7266). Cau hoi that: ngan, it dong, chu cai nhieu.
+# v2.2 SHAPE GATE for a "question" (BTC bench keep03_v2: refill fired on 333/477 requests, 295 of them a MULTI-LINE user message = pasted tool output,
+# 16 one-line code, only 4 with a '?'; kv computed 2.9k -> 7.8k tokens/request, ERS 0.8404 -> 0.7266). A real question: short, few lines, mostly letters.
 REFILL_MAX_QUERY_CHARS = int(os.environ.get("REFILL_MAX_QUERY_CHARS", "600"))
 REFILL_MAX_LINES = int(os.environ.get("REFILL_MAX_LINES", "2"))
-REFILL_ALPHA_MIN = float(os.environ.get("REFILL_ALPHA_MIN", "0.6"))        # ti le chu cai / ky tu khong trang
+REFILL_ALPHA_MIN = float(os.environ.get("REFILL_ALPHA_MIN", "0.6"))        # ratio of letters / non-whitespace characters
 REFILL_REQUIRE_QMARK = os.environ.get("REFILL_REQUIRE_QMARK", "0") == "1"
-# v2.2 GATE LIEN QUAN: chi nap don vi DA CAT co diem BM25 > max(REFILL_MIN_SCORE, REFILL_KEPT_RATIO x diem cao nhat cua don vi DANG GIU)
-# -> khong nap khi noi dung dang giu da khop cau hoi tot bang/hon; khong nap khi cau hoi chi khop tu pho bien.
+# v2.2 RELEVANCE GATE: only restore a PRUNED unit whose BM25 score > max(REFILL_MIN_SCORE, REFILL_KEPT_RATIO x the highest score among the KEPT units)
+# -> nothing is restored when the kept content already matches the question as well or better; nothing is restored when the question only matches common words.
 REFILL_MIN_SCORE = float(os.environ.get("REFILL_MIN_SCORE", "2.0"))
 REFILL_KEPT_RATIO = float(os.environ.get("REFILL_KEPT_RATIO", "0.5"))
-REFILL_CODE_PUNCT_MAX = float(os.environ.get("REFILL_CODE_PUNCT_MAX", "0.03"))   # ti le ky tu (){}[]=;<>|$\ -> code/log, khong phai cau hoi
+REFILL_CODE_PUNCT_MAX = float(os.environ.get("REFILL_CODE_PUNCT_MAX", "0.03"))   # ratio of (){}[]=;<>|$\ characters -> code/log, not a question
 REFILL_MIN_WORDS = int(os.environ.get("REFILL_MIN_WORDS", "3"))
-# v2.3: moi don vi "mo neo" (qua gate) duoc mo rong thanh KHOI: REFILL_CTX dong phia tren + cac dong phia duoi toi dong trong hoac REFILL_BLOCK_MAX dong
-# (signature ham nhieu dong, gia tri mac dinh, than ham); toi da REFILL_MAX_ANCHORS mo neo de ngan sach khong bi chia vun.
-# v2.2 chi lay +-1 dong -> refill trung binh 43 token/luot trong qab, nparams 52 %.
+# v2.3: every "anchor" unit (one that passes the gate) is expanded into a BLOCK: REFILL_CTX lines above + the lines below up to a blank line or REFILL_BLOCK_MAX lines
+# (multi-line function signature, default values, function body); at most REFILL_MAX_ANCHORS anchors so the budget does not get fragmented.
+# v2.2 took only +-1 line -> refill averaged 43 tokens/turn on qab, nparams 52 %.
 REFILL_BLOCK_MAX = int(os.environ.get("REFILL_BLOCK_MAX", "12"))
 REFILL_MAX_ANCHORS = int(os.environ.get("REFILL_MAX_ANCHORS", "8"))
 REFILL_HEADER = os.environ.get("REFILL_HEADER",
@@ -164,16 +169,16 @@ _PROF_KEYS = ("p_split", "p_tok_s", "p_launch", "p_wait_total", "p_wait_units", 
 
 
 def _p(k, t0):
-    """Cong thoi gian buoc k (ms). Chi CPU wall-time, khong sync GPU."""
+    """Add the time of step k (ms). CPU wall-time only, no GPU sync."""
     _stats[k] = _stats.get(k, 0.0) + (time.time() - t0) * 1000
 
 
 _stats = {"requests": 0, "pruned_msgs": 0, "cache_hits": 0, "tokens_in": 0, "tokens_kept": 0, "score_ms": 0.0, "proxy_ms": 0.0, "scorer_fallback": 0,
           "refill_calls": 0, "refill_msgs": 0, "refill_units": 0, "refill_tokens": 0, "refill_ms": 0.0}
 _cache: dict[str, str] = {}          # sha256(content) -> pruned content
-_units: dict[str, tuple] = {}        # v2: sha256(content) -> (units, n_units, keep_set, docs, df, avgdl) de refill (docs/df tinh san luc cat)
-_refill_executor = ThreadPoolExecutor(max_workers=2)   # v2.2: BM25 la CPU, chay ngoai event loop va ngoai thread scorer GPU
-# scorer lm dung GPU -> tuan tu; zlib/len la CPU (zlib + tokenizer Rust nha GIL) -> 4 thread de chiu concurrency cao
+_units: dict[str, tuple] = {}        # v2: sha256(content) -> (units, n_units, keep_set, docs, df, avgdl) for refill (docs/df precomputed at prune time)
+_refill_executor = ThreadPoolExecutor(max_workers=2)   # v2.2: BM25 is CPU work, run it off the event loop and off the GPU scorer thread
+# the lm scorer uses the GPU -> serial; zlib/len are CPU (zlib and the Rust tokenizer release the GIL) -> 4 threads to take high concurrency
 _executor = ThreadPoolExecutor(max_workers=1 if SCORER in ("lm", "attn") else int(os.environ.get("PRUNE_WORKERS", "4")))
 
 
@@ -189,9 +194,9 @@ class Scorer:
         from transformers import AutoTokenizer
         self.torch = torch
         self.tok_t = AutoTokenizer.from_pretrained(TARGET_TOKENIZER, trust_remote_code=True)
-        self.tok_t2 = AutoTokenizer.from_pretrained(TARGET_TOKENIZER, trust_remote_code=True) if SC_THREADS else self.tok_t   # v3: instance rieng cho thread 2 (PyO3 khong cho muon &mut dong thoi)
+        self.tok_t2 = AutoTokenizer.from_pretrained(TARGET_TOKENIZER, trust_remote_code=True) if SC_THREADS else self.tok_t   # v3: a separate instance for thread 2 (PyO3 does not allow two concurrent &mut borrows)
         self._tpool = ThreadPoolExecutor(max_workers=2) if SC_THREADS else None
-        self._pins: list = []                                     # v3: bo dem pinned theo chi so batch, cap 1 lan, dung lai (collect sync truoc message sau)
+        self._pins: list = []                                     # v3: pinned buffers indexed by batch, allocated once, reused (collect syncs before the next message)
         self.lm = None
         self._hid = {}
         if SCORER in ("lm", "attn"):
@@ -202,12 +207,12 @@ class Scorer:
             if SCORER == "attn":
                 L = max(ATTN_LAYERS) + 1
                 full = list(self.lm.model.layers)
-                self._score_layers = {li: full[li] for li in ATTN_LAYERS}   # v3: q_proj/k_proj/input_layernorm cua tang cham, ke ca tang bi cat khoi forward
+                self._score_layers = {li: full[li] for li in ATTN_LAYERS}   # v3: q_proj/k_proj/input_layernorm of the scored layers, including the one cut out of the forward
                 if SC_NOPACK:
                     import transformers.masking_utils as _mu
-                    _mu.find_packed_sequence_indices = lambda position_ids: None   # v3: moi hang = 1 chuoi lien tuc -> ket qua that luon None; ban goc .max()==0 sync GPU moi forward
+                    _mu.find_packed_sequence_indices = lambda position_ids: None   # v3: every row = 1 contiguous sequence -> the true result is always None; the original .max()==0 syncs the GPU on every forward
                 if SC_TRIM and L >= 2:
-                    self.lm.model.layers = self.lm.model.layers[:L - 1]      # v3: khong forward tang L-1 (chi can hidden VAO no = output tang L-2) va norm cuoi
+                    self.lm.model.layers = self.lm.model.layers[:L - 1]      # v3: do not forward layer L-1 (only the hidden state going INTO it is needed = the output of layer L-2) nor the final norm
                     self.lm.model.norm = torch.nn.Identity()
                     for li in ATTN_LAYERS:
                         if li == L - 1:
@@ -215,7 +220,7 @@ class Scorer:
                         else:
                             self.lm.model.layers[li].register_forward_pre_hook(self._mk_hook(li), with_kwargs=True)
                 else:
-                    self.lm.model.layers = self.lm.model.layers[:L]          # chi can toi layer cuoi duoc cham -> bot compute
+                    self.lm.model.layers = self.lm.model.layers[:L]          # only up to the last scored layer is needed -> less compute
                     for li in ATTN_LAYERS:
                         self.lm.model.layers[li].register_forward_pre_hook(self._mk_hook(li), with_kwargs=True)
             try:
@@ -234,14 +239,14 @@ class Scorer:
         if SCORER == "attn" and self.lm is not None and SC_GRAPH:
             try:
                 import transformers.masking_utils as _mu
-                _mu.is_tracing = lambda t=None: torch.jit.is_tracing() or isinstance(t, torch.fx.Proxy)   # v5: bo dieu kien "CUDA stream capturing" (padding_mask=None -> khong co sync)
+                _mu.is_tracing = lambda t=None: torch.jit.is_tracing() or isinstance(t, torch.fx.Proxy)   # v5: drop the "CUDA stream capturing" condition (padding_mask=None -> no sync)
                 if SC_SDPA in ("cudnn", "flash"):
                     torch.backends.cuda.enable_cudnn_sdp(SC_SDPA == "cudnn"); torch.backends.cuda.enable_flash_sdp(SC_SDPA == "flash"); torch.backends.cuda.enable_mem_efficient_sdp(False)
                 t0 = time.time()
                 self._graph_capture()
                 torch.cuda.synchronize()
                 r0 = torch.cuda.memory_reserved() / 2**20
-                torch.cuda.empty_cache()                                   # v5: tra khoi cache cua warm-up eager (pool graph rieng, khong bi anh huong) -> bot ~0.5-1 GB GPU
+                torch.cuda.empty_cache()                                   # v5: give back the blocks cached by the eager warm-up (the graph pool is separate and untouched) -> ~0.5-1 GB less GPU
                 _log("v5: CUDA graph (B,W)=%s capture %.0f ms | mem reserved %.0f -> %.0f MiB sau empty_cache" % (sorted(self._graphs), (time.time() - t0) * 1000, r0, torch.cuda.memory_reserved() / 2**20))
             except Exception as e:  # noqa: BLE001
                 _log("v5: capture CUDA graph loi %r -> eager" % (e,)); self._graphs = {}; torch.cuda.empty_cache()
@@ -249,8 +254,8 @@ class Scorer:
 
     # ------------------------------------------------------------ v5: CUDA graph
     def _graph_compute(self, B, W, ids, qidx, kmask, qw, wl_f):
-        """cung phep tinh voi _attn_launch_eager cho 1 batch nhung hinh co dinh [B, S=W+Qm] (W = ATTN_WINDOW hoac bucket cua so cuoi);
-        moi thu phu thuoc wl/Qn la tensor (qidx, kmask, qw, wl_f)."""
+        """Same computation as _attn_launch_eager for one batch, but at a fixed shape [B, S=W+Qm] (W = ATTN_WINDOW or a tail-window bucket);
+        everything that depends on wl/Qn is a tensor (qidx, kmask, qw, wl_f)."""
         torch = self.torch
         from transformers.models.qwen2.modeling_qwen2 import rotate_half
         model = self.lm.model
@@ -269,9 +274,9 @@ class Scorer:
                 H = getattr(at, "num_heads", None) or at.config.num_attention_heads
                 KVH = getattr(at, "num_key_value_heads", None) or at.config.num_key_value_heads
                 hd = getattr(at, "head_dim", None) or (h.shape[-1] // H)
-                hq = h.index_select(1, qidx)                                             # hang cau hoi (j<Qn: wl+j; con lai hang cuoi, trong so 0)
+                hq = h.index_select(1, qidx)                                             # the query rows (j<Qn: wl+j; the rest the last row, weight 0)
                 q = at.q_proj(hq).view(B, Qm, H, hd).transpose(1, 2)                     # [B,H,Qm,hd]
-                k = at.k_proj(h[:, :W]).view(B, W, KVH, hd).transpose(1, 2)              # [B,KVH,W,hd] chi cot cua so
+                k = at.k_proj(h[:, :W]).view(B, W, KVH, hd).transpose(1, 2)              # [B,KVH,W,hd] window columns only
                 cq, sq = cos.index_select(1, qidx).unsqueeze(1), sin.index_select(1, qidx).unsqueeze(1)
                 q = q * cq + rotate_half(q) * sq
                 k = k * cos[:, :W].unsqueeze(1) + rotate_half(k) * sin[:, :W].unsqueeze(1)
@@ -280,14 +285,14 @@ class Scorer:
                 acc_l = torch.zeros((B, W), dtype=torch.float32, device=ids.device)
                 for h0 in range(0, H, step):
                     logits = torch.matmul(q[:, h0:h0 + step], k[:, h0:h0 + step].transpose(-1, -2)).float() / (hd ** 0.5)   # [B,hc,Qm,W]
-                    logits += kmask                                                      # cot >= wl: -inf
+                    logits += kmask                                                      # columns >= wl: -inf
                     p = torch.softmax(logits, dim=-1)
-                    p *= qw[None, None, :, None]                                         # hang j<Qn: 1/Qn, con lai 0
+                    p *= qw[None, None, :, None]                                         # rows j<Qn: 1/Qn, the rest 0
                     acc_l += p.sum(dim=(1, 2))
                     del logits, p
-                acc += acc_l * (1.0 / H)                                                 # = softmax(...).mean(dim=(1,2)) cua eager
+                acc += acc_l * (1.0 / H)                                                 # = softmax(...).mean(dim=(1,2)) of the eager path
                 del q, k, h, hq, acc_l
-            acc *= wl_f                                                                  # chuan ve 1/token nhu eager (x wl)
+            acc *= wl_f                                                                  # normalise to per-token like eager (x wl)
             acc[:, :2] = 0.0
             acc /= len(ATTN_LAYERS)
             self._hid.clear()
@@ -296,8 +301,8 @@ class Scorer:
     def _graph_capture(self):
         torch = self.torch
         pool = torch.cuda.graph_pool_handle()
-        shapes = [(B, ATTN_WINDOW) for B in range(ATTN_BATCH, 0, -1)]                  # lon truoc (pool chung, nhu vLLM)
-        shapes += [(1, Wb) for Wb in sorted(set(SC_GRAPH_TAIL), reverse=True) if 0 < Wb < ATTN_WINDOW]   # v5.1: bucket cua so cuoi
+        shapes = [(B, ATTN_WINDOW) for B in range(ATTN_BATCH, 0, -1)]                  # largest first (shared pool, like vLLM)
+        shapes += [(1, Wb) for Wb in sorted(set(SC_GRAPH_TAIL), reverse=True) if 0 < Wb < ATTN_WINDOW]   # v5.1: tail-window buckets
         for B, W in shapes:
             S = W + ATTN_QTOK
             ids = torch.zeros((B, S), dtype=torch.long, device="cuda")
@@ -308,7 +313,7 @@ class Scorer:
             st = torch.cuda.Stream(); st.wait_stream(torch.cuda.current_stream())
             with torch.cuda.stream(st):
                 for _ in range(2):
-                    self._graph_compute(B, W, ids, qidx, kmask, qw, wl_f)               # warm-up (plan cuDNN/cuBLASLt cho hinh nay) truoc capture
+                    self._graph_compute(B, W, ids, qidx, kmask, qw, wl_f)               # warm-up (cuDNN/cuBLASLt plan for this shape) before the capture
             torch.cuda.current_stream().wait_stream(st)
             g = torch.cuda.CUDAGraph()
             with torch.cuda.graph(g, pool=pool):
@@ -317,7 +322,7 @@ class Scorer:
         self._tail_buckets = sorted(Wb for (B, Wb) in self._graphs if B == 1 and Wb < ATTN_WINDOW)
 
     def _graph_stage(self, bi):
-        """bo dem pinned cho batch thu bi (ids + qidx + kmask + qw + wl); cap 1 lan; an toan vi collect() sync truoc message ke tiep."""
+        """Pinned staging buffers for batch number bi (ids + qidx + kmask + qw + wl); allocated once; safe because collect() syncs before the next message."""
         torch = self.torch
         while len(self._gstage) <= bi:
             self._gstage.append(dict(ids=torch.zeros((ATTN_BATCH, ATTN_WINDOW + ATTN_QTOK), dtype=torch.long).pin_memory(),
@@ -326,7 +331,7 @@ class Scorer:
         return self._gstage[bi]
 
     def _attn_launch(self, units, query, ids_per_unit):
-        """v5: graph neu co (SC_GRAPH), loi -> eager; state cung dang cho _attn_collect."""
+        """v5: use the graph when there is one (SC_GRAPH), on error -> eager; same state shape for _attn_collect."""
         if self._graphs:
             try:
                 return self._attn_launch_graph(units, query, ids_per_unit)
@@ -359,7 +364,7 @@ class Scorer:
                 grp = sts[b0:b0 + ATTN_BATCH]
                 B = len(grp)
                 Wg = ATTN_WINDOW
-                if B == 1 and wl < ATTN_WINDOW:                                          # v5.1: cua so cuoi -> bucket nho nhat >= wl
+                if B == 1 and wl < ATTN_WINDOW:                                          # v5.1: tail window -> the smallest bucket >= wl
                     for Wb in self._tail_buckets:
                         if Wb >= wl:
                             Wg = Wb; break
@@ -382,7 +387,7 @@ class Scorer:
                 gb["qw"].copy_(stg["qw"], non_blocking=True)
                 gb["wl_f"].copy_(stg["wl_f"], non_blocking=True)
                 gb["g"].replay()
-                parts.append((grp, wl, gb["acc"][:, :wl].clone()))                       # clone: replay ke tiep (cung pool) co the ghi de acc
+                parts.append((grp, wl, gb["acc"][:, :wl].clone()))                       # clone: the next replay (same pool) can overwrite acc
         _stats["v5_graph_batches"] = _stats.get("v5_graph_batches", 0) + bi
         return dict(lens=lens, n=len(flat), parts=parts)
 
@@ -393,14 +398,14 @@ class Scorer:
         return hook
 
     def _mk_out_hook(self, li):
-        def hook(module, args, out):                                  # v3: output tang li-1 == hidden vao tang li
+        def hook(module, args, out):                                  # v3: the output of layer li-1 == the hidden state going into layer li
             self._hid[li] = out if self.torch.is_tensor(out) else out[0]
             return None
         return hook
 
     def unit_attention(self, units, query):
-        """diem quan trong kieu SpecPrefill: attention (softmax trong cua so, trung binh head/layer/token cau hoi) tu token CAU HOI toi tung token
-        cua message, model nho; cua so ATTN_WINDOW token + cau hoi noi duoi, batch ATTN_BATCH; diem don vi = max token. Cau hoi rong -> dung duoi message."""
+        """SpecPrefill-style importance score: attention (softmax inside the window, averaged over heads/layers/query tokens) from the QUERY tokens to each token
+        of the message, small model; a window of ATTN_WINDOW tokens with the query appended, batch ATTN_BATCH; a unit's score = max over its tokens. Empty query -> use the tail of the message."""
         torch = self.torch
         from transformers.models.qwen2.modeling_qwen2 import rotate_half
         ids_per_unit = self.tok_s(units, add_special_tokens=False)["input_ids"]
@@ -414,7 +419,7 @@ class Scorer:
         W = ATTN_WINDOW
         tok_score = torch.zeros(len(flat), dtype=torch.float32)
         groups: dict[int, list[int]] = {}
-        for st in range(0, len(flat), W):                       # nhom cua so cung do dai (cua so cuoi ngan hon chay rieng, khong can pad)
+        for st in range(0, len(flat), W):                       # group windows of the same length (the shorter last window runs on its own, no padding needed)
             groups.setdefault(min(W, len(flat) - st), []).append(st)
         model = self.lm.model
         with torch.inference_mode():
@@ -428,9 +433,9 @@ class Scorer:
                     pos = torch.arange(S, device=ids.device)[None, :].expand(B, S)
                     acc = torch.zeros((B, wl), dtype=torch.float32, device=ids.device)
                     for li in ATTN_LAYERS:
-                        layer = self._score_layers[li]                     # v3: tang cuoi co the khong con trong model.layers
+                        layer = self._score_layers[li]                     # v3: the last layer may no longer be in model.layers
                         at = layer.self_attn
-                        h = layer.input_layernorm(self._hid[li])          # q/k tinh tren hidden da qua input_layernorm
+                        h = layer.input_layernorm(self._hid[li])          # q/k are computed on the hidden state after input_layernorm
                         cos, sin = model.rotary_emb(h, pos)
                         H = getattr(at, "num_heads", None) or at.config.num_attention_heads
                         KVH = getattr(at, "num_key_value_heads", None) or at.config.num_key_value_heads
@@ -439,11 +444,11 @@ class Scorer:
                         k = at.k_proj(h).view(B, S, KVH, hd).transpose(1, 2)                  # [B,KVH,S,hd]
                         q = q * cos[:, -Qn:].unsqueeze(1) + rotate_half(q) * sin[:, -Qn:].unsqueeze(1)
                         k = k * cos.unsqueeze(1) + rotate_half(k) * sin.unsqueeze(1)
-                        k = k.repeat_interleave(H // KVH, dim=1)[:, :, :wl]                   # chi cot token cua so
+                        k = k.repeat_interleave(H // KVH, dim=1)[:, :, :wl]                   # window token columns only
                         logits = torch.matmul(q, k.transpose(-1, -2)).float() / (hd ** 0.5)  # [B,H,Qn,wl]
-                        acc += torch.softmax(logits, dim=-1).mean(dim=(1, 2)) * wl           # trung binh head + token cau hoi, chuan ve 1/token
+                        acc += torch.softmax(logits, dim=-1).mean(dim=(1, 2)) * wl           # average over heads + query tokens, normalised to per-token
                         del logits, q, k
-                    acc[:, :2] = 0.0                                                          # bo attention sink dau cua so
+                    acc[:, :2] = 0.0                                                          # drop the attention sink at the start of the window
                     acc = (acc / len(ATTN_LAYERS)).cpu()
                     for i, st in enumerate(grp):
                         tok_score[st:st + wl] = acc[i]
@@ -458,9 +463,9 @@ class Scorer:
             out = [max(raw[max(0, j - ATTN_POOL): j + ATTN_POOL + 1]) for j in range(len(raw))]
         return out
 
-    # ------------------------------------------------------------ v3: cung phep tinh voi unit_attention, tach 2 pha
+    # ------------------------------------------------------------ v3: same computation as unit_attention, split into 2 phases
     def _attn_launch_eager(self, units, query, ids_per_unit):
-        """Pha 1 (khong sync GPU): xep forward + cham attention cho MOI cua so vao stream. ids_per_unit = tok_s(units). Tra state cho _attn_collect."""
+        """Phase 1 (no GPU sync): queue the forward + the attention scoring of EVERY window onto the stream. ids_per_unit = tok_s(units). Returns the state for _attn_collect."""
         torch = self.torch
         from transformers.models.qwen2.modeling_qwen2 import rotate_half
         lens = [len(x) for x in ids_per_unit]
@@ -485,7 +490,7 @@ class Scorer:
                     rows = torch.tensor([flat[st:st + wl] + q_ids for st in grp], dtype=torch.long)
                     buf = self._pin_buf(bi, rows.shape[0], rows.shape[1])
                     buf.copy_(rows)
-                    ids = buf.cuda(non_blocking=True)                     # H2D tu pinned, khong chan CPU, khong doi kernel truoc
+                    ids = buf.cuda(non_blocking=True)                     # H2D from pinned memory, does not block the CPU, does not wait for the earlier kernels
                     bi += 1
                     B, S = ids.shape
                     self._hid.clear()
@@ -509,12 +514,12 @@ class Scorer:
                         acc += torch.softmax(logits, dim=-1).mean(dim=(1, 2)) * wl
                         del logits, q, k
                     acc[:, :2] = 0.0
-                    parts.append((grp, wl, acc / len(ATTN_LAYERS)))       # con tren GPU, chua sync
+                    parts.append((grp, wl, acc / len(ATTN_LAYERS)))       # still on the GPU, not synced yet
                     self._hid.clear()
         return dict(lens=lens, n=len(flat), parts=parts)
 
     def _pin_buf(self, bi, B, S):
-        """bo dem pinned cho batch thu bi (cap 1 lan o kich thuoc toi da, dung lai; an toan vi collect() sync truoc message ke tiep)."""
+        """Pinned buffer for batch number bi (allocated once at the maximum size and reused; safe because collect() syncs before the next message)."""
         torch = self.torch
         while len(self._pins) <= bi:
             self._pins.append(torch.empty((ATTN_BATCH, ATTN_WINDOW + ATTN_QTOK), dtype=torch.long).pin_memory())
@@ -524,7 +529,7 @@ class Scorer:
         return buf[:B, :S]
 
     def _attn_collect(self, state):
-        """Pha 2: sync (.cpu()), ghep diem token, max theo don vi -> giong unit_attention (max tung doan bang np.maximum.reduceat, cung gia tri)."""
+        """Phase 2: sync (.cpu()), stitch the token scores together, max per unit -> same as unit_attention (the per-segment max done with np.maximum.reduceat, same values)."""
         torch = self.torch
         lens = state["lens"]
         if state["n"] == 0:
@@ -539,7 +544,7 @@ class Scorer:
         res = np.zeros(len(lens), dtype=np.float32)
         if nz.any():
             starts = np.concatenate(([0], np.cumsum(lens_np)[:-1]))
-            res[nz] = np.maximum.reduceat(tok_score.numpy(), starts[nz])   # doan i = [start_i, start_{i+1}) (don vi rong da loai) ; doan cuoi den het
+            res[nz] = np.maximum.reduceat(tok_score.numpy(), starts[nz])   # segment i = [start_i, start_{i+1}) (empty units already dropped) ; the last segment runs to the end
         out = [float(x) for x in res]
         if ATTN_POOL > 0:
             raw = out
@@ -550,12 +555,12 @@ class Scorer:
         return len(self.tok_t(text, add_special_tokens=False)["input_ids"])
 
     def split_units(self, text):
-        """chia thanh don vi (dong hoac cau); giu ky tu ket thuc de ghep lai y nguyen."""
+        """Split into units (lines or sentences); the terminating characters are kept so that a rejoin is bitwise identical."""
         if UNIT == "line" or (UNIT == "auto" and text.count("\n") >= 20):
             parts = text.split("\n")
             units = [p + "\n" for p in parts[:-1]] + ([parts[-1]] if parts[-1] else [])
             out = []
-            for u in units:                      # don vi qua dai (van ban khong co cau/dong) -> chia ~40 tu de xep hang duoc
+            for u in units:                      # unit too long (text with no sentences/lines) -> split at ~40 words so it can be ranked
                 if u.count(" ") > 60:
                     ws = u.split(" ")
                     for i in range(0, len(ws), 40):
@@ -568,7 +573,7 @@ class Scorer:
             return out, "line"
         units = re.findall(r"[^.!?]*[.!?]+[\s]*|[^.!?]+$", text)
         out = []
-        for u in units:                      # don vi qua dai (van ban khong co cau/dong) -> chia ~40 tu de xep hang duoc
+        for u in units:                      # unit too long (text with no sentences/lines) -> split at ~40 words so it can be ranked
             if u.count(" ") > 60:
                 ws = u.split(" ")
                 for i in range(0, len(ws), 40):
@@ -581,7 +586,7 @@ class Scorer:
         return out, "sentence"
 
     def unit_surprisal(self, units):
-        """mean surprisal (nat/token) cua tung don vi; cua so 2048 token (+256 ngu canh) chay theo BATCH (it launch, chiu duoc chia se GPU)."""
+        """Mean surprisal (nats/token) of each unit; windows of 2048 tokens (+256 of context) run in BATCHes (fewer launches, tolerates sharing the GPU)."""
         torch = self.torch
         ids_per_unit = self.tok_s(units, add_special_tokens=False)["input_ids"]
         flat = [t for ids in ids_per_unit for t in ids]
@@ -607,17 +612,17 @@ class Scorer:
                 hidden = self.lm.model(input_ids=ids, attention_mask=attn, use_cache=False).last_hidden_state  # [B, L, H]
                 for i, st in enumerate(group):
                     seg_len = len(segs[i])
-                    off = st - max(0, st - CTX)              # vi tri cua token `st` trong cua so
-                    h0 = off - 1 if off > 0 else 0           # hidden du doan token (h0+1)..(seg_len-1)
+                    off = st - max(0, st - CTX)              # position of token `st` inside the window
+                    h0 = off - 1 if off > 0 else 0           # the hidden states that predict tokens (h0+1)..(seg_len-1)
                     h = hidden[i, h0: seg_len - 1]
                     tgt = ids[i, h0 + 1: seg_len]
                     parts = []
-                    for c0 in range(0, h.shape[0], 512):     # logits theo khuc 512 token (~300 MB) thay vi ca cua so
+                    for c0 in range(0, h.shape[0], 512):     # logits in chunks of 512 tokens (~300 MB) instead of the whole window
                         lg = lm_head(h[c0:c0 + 512]).float()
                         parts.append(torch.logsumexp(lg, dim=-1) - lg.gather(1, tgt[c0:c0 + 512, None])[:, 0])
                     if parts:
                         sv = torch.cat(parts).cpu()
-                        first = max(0, st - CTX) + h0 + 1     # chi so toan cuc cua token dau tien duoc cham
+                        first = max(0, st - CTX) + h0 + 1     # global index of the first scored token
                         surpr[first:first + sv.numel()] = sv
         out_scores = []
         i = 0
@@ -628,14 +633,14 @@ class Scorer:
         return out_scores
 
     def unit_zlib(self, units, n_units):
-        """diem quan trong CPU: so byte nen (zlib, streaming, ngu canh = toan bo van ban truoc) tang them cua don vi / so token.
-        Don vi lap lai / de doan -> it byte moi -> diem thap. Xac dinh, ~50 MB/s."""
+        """CPU importance score: the extra compressed bytes the unit adds (zlib, streaming, context = all the text before it) / its token count.
+        A repetitive / predictable unit -> few new bytes -> low score. Deterministic, ~50 MB/s."""
         c = zlib.compressobj(6)
         scores = []
         for u, n in zip(units, n_units):
             out = c.compress(u.encode("utf-8", "ignore")) + c.flush(zlib.Z_SYNC_FLUSH)
             sc = len(out) / max(1, n)
-            if _ID_RE.search(u):          # so / ma / dinh danh / duong dan: thong tin dac thu -> uu tien giu
+            if _ID_RE.search(u):          # number / code / identifier / path: specific information -> prefer to keep
                 sc *= 1.5
             scores.append(sc)
         return scores
@@ -648,9 +653,9 @@ class Scorer:
         _p("p_split", _t)
         use_v3 = SC_ASYNC and SCORER == "attn" and self.lm is not None and KEEP_RATIO < 1.0 and len(units) >= 4
         f_total = f_units = None
-        if use_v3 and self._tpool is not None:                                # v3: tokenizer 27B chay o 2 thread rieng (Rust nha GIL), song song voi tok_s + xep GPU
+        if use_v3 and self._tpool is not None:                                # v3: the 27B tokenizer runs in 2 separate threads (Rust releases the GIL), in parallel with tok_s + the GPU launch
             f_total = self._tpool.submit(self.n_tokens, text)
-            if not SC_SCALE_TOK:                                              # v4: bo tokenizer 27B tung don vi (xem SC_SCALE_TOK)
+            if not SC_SCALE_TOK:                                              # v4: drop the per-unit 27B tokenizer (see SC_SCALE_TOK)
                 f_units = self._tpool.submit(lambda: [len(x) for x in self.tok_t2(units, add_special_tokens=False)["input_ids"]])
         ids_s = None
         if use_v3:
@@ -660,7 +665,7 @@ class Scorer:
                 _p("p_tok_s", _t)
                 if SC_SPEC > 0 and sum(len(x) for x in ids_s) >= SC_SPEC * PRUNE_MIN_TOKENS:
                     _t = time.time()
-                    state = self._attn_launch(units, query, ids_s)        # v3: xep GPU truoc ca khi chua biet n_total (27B)
+                    state = self._attn_launch(units, query, ids_s)        # v3: queue the GPU work even before n_total (27B) is known
                     _p("p_launch", _t)
             except Exception as e:  # noqa: BLE001
                 _log("scorer v3 launch loi (%r) -> duong cu" % (e,)); self.torch.cuda.empty_cache(); state = None; use_v3 = False
@@ -668,7 +673,7 @@ class Scorer:
         n_total = f_total.result() if f_total is not None else self.n_tokens(text)
         _p("p_wait_total", _t)
         if n_total < PRUNE_MIN_TOKENS or KEEP_RATIO >= 1.0:
-            if state is not None:                                            # doan sai (hiem): bo ket qua GPU
+            if state is not None:                                            # wrong guess (rare): throw the GPU result away
                 self._attn_collect(state); _stats["v3_spec_waste"] = _stats.get("v3_spec_waste", 0) + 1
             if f_units is not None:
                 f_units.result()
@@ -678,14 +683,14 @@ class Scorer:
         if use_v3 and state is None:
             try:
                 _t = time.time()
-                state = self._attn_launch(units, query, ids_s)            # v3: xep GPU truoc, dem token 27B trong luc GPU chay
+                state = self._attn_launch(units, query, ids_s)            # v3: queue the GPU work first, count the 27B tokens while the GPU runs
                 _p("p_launch", _t)
             except Exception as e:  # noqa: BLE001
                 _log("scorer v3 launch loi (%r) -> duong cu" % (e,)); self.torch.cuda.empty_cache(); state = None
         _t = time.time()
         if f_units is not None:
             n_units = f_units.result()
-        elif SC_SCALE_TOK and ids_s is not None:                              # v4: uoc so token 27B tung don vi tu token 0.5B, chuan theo n_total 27B
+        elif SC_SCALE_TOK and ids_s is not None:                              # v4: estimate the per-unit 27B token counts from the 0.5B ones, normalised to the 27B n_total
             s_lens = [len(x) for x in ids_s]
             ratio = n_total / max(1, sum(s_lens))
             n_units = [(max(1, int(round(l * ratio))) if l > 0 else 0) for l in s_lens]
@@ -714,7 +719,7 @@ class Scorer:
         if SCORER == "lm" and self.lm is not None:
             try:
                 scores = self.unit_surprisal(units)
-                order = sorted(cand, key=lambda i: (-scores[i], i))      # quan trong = surprisal cao
+                order = sorted(cand, key=lambda i: (-scores[i], i))      # important = high surprisal
             except Exception as e:  # noqa: BLE001
                 _log("scorer lm loi (%r) -> fallback len" % (e,))
                 _stats["scorer_fallback"] += 1
@@ -723,10 +728,10 @@ class Scorer:
             try:
                 _p("p_select", _t_sel)
                 _t = time.time()
-                scores = self._attn_collect(state) if state is not None else self.unit_attention(units, query)   # v3: sync 1 lan
+                scores = self._attn_collect(state) if state is not None else self.unit_attention(units, query)   # v3: sync once
                 _p("p_collect", _t)
                 _t_sel = time.time()
-                order = sorted(cand, key=lambda i: (-scores[i], i))      # quan trong = duoc cau hoi attend nhieu
+                order = sorted(cand, key=lambda i: (-scores[i], i))      # important = attended to a lot by the question
             except Exception as e:  # noqa: BLE001
                 _log("scorer attn loi (%r) -> fallback zlib" % (e,))
                 _stats["scorer_fallback"] += 1
@@ -738,7 +743,7 @@ class Scorer:
             if SCORER in ("lm", "len"):
                 order = sorted(cand, key=lambda i: (-n_units[i], i))
             else:
-                order = cand[::2] + cand[1::2]                             # none: giu xen ke
+                order = cand[::2] + cand[1::2]                             # none: keep every other unit
         keep = set(forced)
         for i in order:
             if kept_tokens >= budget:
@@ -750,16 +755,16 @@ class Scorer:
         _stats["p_n"] = _stats.get("p_n", 0) + 1
         _stats["score_ms"] += (time.time() - t0) * 1000
         rec = None
-        if REFILL_TOKENS > 0 and SC_LAZY_TERMS:                        # v3: term/df tinh o thread nen (prune_content -> _terms_bg)
+        if REFILL_TOKENS > 0 and SC_LAZY_TERMS:                        # v3: terms/df computed in a background thread (prune_content -> _terms_bg)
             rec = (units, n_units, keep)
-        elif REFILL_TOKENS > 0:                                        # v2.2: tinh san term/df cho BM25 (1 lan/message)
+        elif REFILL_TOKENS > 0:                                        # v2.2: precompute the BM25 terms/df (once per message)
             docs = [_terms(u) for u in units]
             df = {}
             for d in docs:
                 for t in set(d):
                     df[t] = df.get(t, 0) + 1
             rec = (units, n_units, keep, docs, df, sum(len(d) for d in docs) / max(1, len(docs)))
-        return out, n_total, kept_tokens, rec                          # v2: tra them don vi + tap giu de refill
+        return out, n_total, kept_tokens, rec                          # v2: also return the units + the kept set, for refill
 
 
 _scorer: Scorer | None = None
@@ -770,7 +775,7 @@ def _prune_sync(text, query=""):
 
 
 def _terms_bg(h, units, n_units, keep):
-    """v3: tinh docs/df/avgdl cho BM25 o thread nen; chi ghi de neu ban ghi van la 3-tuple."""
+    """v3: compute docs/df/avgdl for BM25 in a background thread; only overwrite if the record is still a 3-tuple."""
     docs = [_terms(u) for u in units]
     df = {}
     for d in docs:
@@ -781,7 +786,7 @@ def _terms_bg(h, units, n_units, keep):
         _units[h] = (units, n_units, keep, docs, df, sum(len(d) for d in docs) / max(1, len(docs)))
 
 
-# ----------------------------------------------------------------------------- v2: refill (BM25 tren cac don vi DA CAT, theo cau hoi moi)
+# ----------------------------------------------------------------------------- v2: refill (BM25 over the PRUNED units, against the new question)
 _TERM_RE = re.compile(r"[A-Za-z][A-Za-z0-9]*|\d+")
 _CAMEL_RE = re.compile(r"([a-z0-9])([A-Z])")
 
@@ -790,8 +795,8 @@ _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\d+")
 
 
 def _terms(s):
-    """tu khoa: GIU dinh danh nguyen ven (get_pip_packages, RMSNorm -> hiem, idf cao) VA cac phan tach camelCase / snake_case; chu thuong; giu so.
-    v2.2: truoc chi tach phan -> 'get_pip_packages' thanh get/pip/packages, deu pho bien trong file -> dong def mat diem."""
+    """Terms: KEEP the identifier whole (get_pip_packages, RMSNorm -> rare, high idf) AND its camelCase / snake_case pieces; lower-cased; digits kept.
+    v2.2: it used to split only -> 'get_pip_packages' became get/pip/packages, all common in the file -> the def line lost its score."""
     out = []
     for tok in _IDENT_RE.findall(s):
         low = tok.lower().strip("_")
@@ -804,7 +809,7 @@ def _terms(s):
 
 
 def question_like(text):
-    """v2.2 gate hinh dang: user message co phai cau hoi (ngan, it dong, nhieu chu cai) hay la noi dung dan vao (tool output/code/log)."""
+    """v2.2 shape gate: is this user message a question (short, few lines, mostly letters) or pasted content (tool output/code/log)."""
     if not text or len(text) > REFILL_MAX_QUERY_CHARS:
         return False
     if text.count("\n") > REFILL_MAX_LINES:
@@ -822,8 +827,8 @@ def question_like(text):
 
 
 def _bm25_scores(units, cand, q_terms, docs=None, df=None, avgdl=None, k1=1.5, b=0.75):
-    """diem BM25 cua tung don vi trong `cand` (chi so) voi cac tu khoa cau hoi; idf tinh tren TAT CA don vi cua message.
-    docs/df/avgdl: da tinh san luc cat (v2.2); thieu thi tinh tai cho."""
+    """BM25 score of each unit in `cand` (indices) against the question terms; idf is computed over ALL the units of the message.
+    docs/df/avgdl: precomputed at prune time (v2.2); computed on the spot when missing."""
     import math
     if docs is None:
         docs = [_terms(u) for u in units]
@@ -835,7 +840,7 @@ def _bm25_scores(units, cand, q_terms, docs=None, df=None, avgdl=None, k1=1.5, b
         for d in docs:
             for t in set(d):
                 df[t] = df.get(t, 0) + 1
-    qt = [t for t in set(q_terms) if 0 < df.get(t, 0) <= 0.5 * N]      # bo tu khong co / qua pho bien trong message
+    qt = [t for t in set(q_terms) if 0 < df.get(t, 0) <= 0.5 * N]      # drop terms that are absent / too common in the message
     if not qt:
         return {}
     idf = {t: math.log(1 + (N - df[t] + 0.5) / (df[t] + 0.5)) for t in qt}
@@ -856,8 +861,8 @@ def _bm25_scores(units, cand, q_terms, docs=None, df=None, avgdl=None, k1=1.5, b
 
 
 def build_refill(pruned, query, budget=None):
-    """pruned: list (k, role, h) cac message da cat trong request (theo thu tu); query: van ban cau hoi moi.
-    Tra ve (text trich doan hoac "", so token, so don vi, so message co trich doan)."""
+    """pruned: list of (k, role, h) for the messages pruned in this request (in order); query: the text of the new question.
+    Returns (the excerpt text or "", token count, unit count, number of messages that contributed an excerpt)."""
     budget = REFILL_TOKENS if budget is None else budget
     q_terms = _terms(query[-REFILL_QUERY_CHARS:])
     if not q_terms or budget <= 0:
@@ -870,11 +875,11 @@ def build_refill(pruned, query, budget=None):
             continue
         units, n_units, keep = rec[0], rec[1], rec[2]
         docs, df, avgdl = (rec[3], rec[4], rec[5]) if len(rec) >= 6 else (None, None, None)
-        sc = _bm25_scores(units, range(len(units)), q_terms, docs, df, avgdl)   # cham CA don vi giu + cat
+        sc = _bm25_scores(units, range(len(units)), q_terms, docs, df, avgdl)   # score BOTH the kept and the pruned units
         if not sc:
             continue
         best_kept = max((s for i, s in sc.items() if i in keep), default=0.0)
-        thr = max(REFILL_MIN_SCORE, REFILL_KEPT_RATIO * best_kept)      # v2.2 gate lien quan: phai hon ca don vi dang giu tot nhat
+        thr = max(REFILL_MIN_SCORE, REFILL_KEPT_RATIO * best_kept)      # v2.2 relevance gate: it has to beat even the best kept unit
         info[k] = (units, n_units, keep, role)
         pool.extend((s, k, i) for i, s in sc.items() if i not in keep and s > thr)
     if not pool:
@@ -882,17 +887,17 @@ def build_refill(pruned, query, budget=None):
     pool.sort(key=lambda x: (-x[0], x[1], x[2]))
     chosen = {}                                                 # k -> set(idx)
     tok = 0
-    for s, k, i in pool[:REFILL_MAX_ANCHORS]:                   # v2.3: toi da N mo neo, moi mo neo mo rong thanh khoi
+    for s, k, i in pool[:REFILL_MAX_ANCHORS]:                   # v2.3: at most N anchors, each anchor expanded into a block
         if tok >= budget:
             break
         units, n_units, keep, role = info[k]
         ids = [i] + [i - d for d in range(1, REFILL_CTX + 1) if i - d >= 0]
         j = i + 1
-        while j < len(units) and (j - i) <= REFILL_BLOCK_MAX and units[j].strip():   # xuong toi dong trong / het khoi
+        while j < len(units) and (j - i) <= REFILL_BLOCK_MAX and units[j].strip():   # go down to the blank line / the end of the block
             ids.append(j)
             j += 1
         for j in sorted(set(ids)):
-            if j in keep or j in chosen.setdefault(k, set()):   # da co trong ngu canh / da chon
+            if j in keep or j in chosen.setdefault(k, set()):   # already in the context / already chosen
                 continue
             if tok + n_units[j] > budget and j != i:
                 continue
@@ -932,16 +937,16 @@ def _msg_text(m):
 
 
 def _query_for(msgs, i):
-    """\"cau hoi\" cho message thu i (scorer attn): user dau (nhiem vu) + assistant ngay truoc (tool call / yeu cau) + toi da 3 message sau. Cuoi cung = gan cau hoi nhat.
-    v2: (a) khong lay phan DAU cua chinh message i (no la noi dung, khong phai cau hoi); (b) message user cuoi cung (khong co message sau)
-    -> them QUERY_SELF_TAIL ky tu CUOI cua no, vi cau hoi thuong nam cuoi (RULER, user dan tai lieu roi hoi)."""
+    """The \"question\" for message i (attn scorer): the first user message (the task) + the assistant turn just before it (tool call / request) + up to 3 following messages. The last one = closest to the question.
+    v2: (a) do not take the HEAD of message i itself (that is content, not a question); (b) for the last user message (nothing follows it)
+    -> append its LAST QUERY_SELF_TAIL characters, because the question usually sits at the end (RULER, a user who pastes a document and then asks)."""
     parts = []
     for k, m in enumerate(msgs):
         if isinstance(m, dict) and m.get("role") == "user":
             if k != i:
                 parts.append(_msg_text(m)[:1500])
             elif QUERY_SELF_HEAD > 0:
-                parts.append(_msg_text(m)[:QUERY_SELF_HEAD])          # v2.1: chinh message nay -> chi lay phan mo dau NGAN
+                parts.append(_msg_text(m)[:QUERY_SELF_HEAD])          # v2.1: this very message -> take only a SHORT opening
             break
     j = i - 1
     while j >= 0 and not (isinstance(msgs[j], dict) and msgs[j].get("role") in ("assistant", "user")):
@@ -957,9 +962,9 @@ def _query_for(msgs, i):
 
 
 async def prune_content(content, query=""):
-    """content: str | list[parts]. Tra ve noi dung da rut gon (cache theo hash); tra ve chinh object cu neu khong doi."""
+    """content: str | list[parts]. Returns the pruned content (cached by hash); returns the very same object when unchanged."""
     if isinstance(content, str):
-        if len(content) < PRUNE_MIN_TOKENS * 2:      # uoc luong nhanh: < 2 ky tu/token -> chac chan duoi nguong
+        if len(content) < PRUNE_MIN_TOKENS * 2:      # quick estimate: < 2 characters/token -> certainly under the threshold
             return content
         h = hashlib.sha256(content.encode("utf-8", "ignore")).hexdigest()
         if h in _cache:
@@ -972,11 +977,11 @@ async def prune_content(content, query=""):
             _stats["tokens_in"] += n_in
             _stats["tokens_kept"] += n_keep
             if rec is not None and REFILL_TOKENS > 0:
-                _units[h] = rec                                   # v2: giu don vi + tap da giu de refill o cac luot sau
-                if len(rec) == 3 and not SC_TERMS_ON_DEMAND:      # v3: BM25 term/df tinh nen; v4: bo, tinh khi refill that su can (build_refill tu tinh)
+                _units[h] = rec                                   # v2: keep the units + the kept set for refill on later turns
+                if len(rec) == 3 and not SC_TERMS_ON_DEMAND:      # v3: BM25 terms/df computed in the background; v4: dropped, computed only when a refill really needs them (build_refill does it itself)
                     _refill_executor.submit(_terms_bg, h, *rec)
                 if SC_GC:
-                    gc.freeze()                                       # v4: doi tuong cache (units, ids) khong bi GC quet lai -> tranh pause gen2 dai
+                    gc.freeze()                                       # v4: the cached objects (units, ids) are not rescanned by the GC -> avoids long gen-2 pauses
             _log("prune %s tokens %d -> %d (%.0f%%) cache=%d" % (h[:8], n_in, n_keep, 100.0 * n_keep / max(1, n_in), len(_cache) + 1))
         _cache[h] = pruned
         return pruned
@@ -1019,7 +1024,7 @@ async def handle_chat(request: web.Request):
         if isinstance(msgs, list) and KEEP_RATIO < 1.0:
             new_msgs = []
             changed = False
-            pruned_here = []                               # v2: (k, role, hash) cac message da cat trong request nay
+            pruned_here = []                               # v2: (k, role, hash) of the messages pruned in this request
             for i, m in enumerate(msgs):
                 if isinstance(m, dict) and m.get("role") in ROLES and m.get("content") is not None:
                     c2 = await prune_content(m["content"], _query_for(msgs, i) if SCORER == "attn" else "")
@@ -1030,17 +1035,17 @@ async def handle_chat(request: web.Request):
                         m["content"] = c2
                         changed = True
                 new_msgs.append(m)
-            # v2: refill - message cuoi la cau hoi ngan cua user -> nap lai cac don vi da cat lien quan, chen truoc cau hoi
+            # v2: refill - the last message is a short user question -> restore the relevant pruned units, inserted before the question
             if pruned_here and REFILL_TOKENS > 0 and new_msgs:
                 last = new_msgs[-1]
-                if isinstance(last, dict) and last.get("role") in REFILL_ROLES and last is msgs[-1]:   # `is`: cau hoi khong bi cat
+                if isinstance(last, dict) and last.get("role") in REFILL_ROLES and last is msgs[-1]:   # `is`: the question itself was not pruned
                     qtext = _msg_text(last)
                     _stats["refill_seen"] = _stats.get("refill_seen", 0) + 1
-                    if question_like(qtext):                                                            # v2.2 gate hinh dang
+                    if question_like(qtext):                                                            # v2.2 shape gate
                         t1 = time.time()
                         cand = [(k, r, h) for k, r, h in pruned_here if k < len(msgs) - 1]
                         loop = asyncio.get_running_loop()
-                        text, ntok, nunit, nmsg = await loop.run_in_executor(_refill_executor, build_refill, cand, qtext)  # v2.2: ngoai event loop
+                        text, ntok, nunit, nmsg = await loop.run_in_executor(_refill_executor, build_refill, cand, qtext)  # v2.2: off the event loop
                         _stats["refill_calls"] += 1
                         _stats["refill_ms"] += (time.time() - t1) * 1000
                         if text:
@@ -1050,11 +1055,11 @@ async def handle_chat(request: web.Request):
                             _stats["refill_tokens"] += ntok
                             changed = True
                             _log("refill %d token / %d don vi tu %d message cho cau hoi %r" % (ntok, nunit, nmsg, qtext[:60]))
-            if changed:                                    # khong doi -> gui nguyen body goc
+            if changed:                                    # unchanged -> send the original body as it came
                 data["messages"] = new_msgs
                 body = json.dumps(data, ensure_ascii=False).encode("utf-8")
     except Exception as e:  # noqa: BLE001
-        _log("khong parse duoc body, pass-through: %r" % (e,))
+        _log("could not parse the body, passing it through unchanged: %r" % (e,))
     _stats["proxy_ms"] += (time.time() - t0) * 1000
     session = request.app["session"]
     async with session.post(BACKEND + request.rel_url.path_qs, data=body, headers=_fwd_headers(request)) as resp:
@@ -1097,9 +1102,17 @@ def main():
     app.on_cleanup.append(on_cleanup)
     app.router.add_post("/v1/chat/completions", handle_chat)
     app.router.add_get("/prune_stats", handle_stats)
+    if _dashboard is not None:   # [airace] must be registered before the catch-all below
+        _dashboard.register(app, {"keep": KEEP_RATIO, "min_tokens": PRUNE_MIN_TOKENS, "scorer": SCORER,
+                                  "head": HEAD_TOKENS, "tail": TAIL_TOKENS, "backend": BACKEND,
+                                  "asd_b": os.environ.get("VLLM_ASD_B", "16"),
+                                  "ngram": os.environ.get("VLLM_NGRAM_N", "6")},
+                            _stats, _cache, _units, BACKEND)
+    else:
+        _log("serving console unavailable: %r" % (_dash_err,))
     app.router.add_route("*", "/{tail:.*}", handle_passthrough)
     if SC_GC:
-        gc.collect(); gc.freeze(); gc.set_threshold(50000, 50, 50)          # v4: model/tokenizer/warm-up thanh permanent; gen0 rong hon
+        gc.collect(); gc.freeze(); gc.set_threshold(50000, 50, 50)          # v4: model/tokenizer/warm-up become permanent; a roomier gen-0
     _log("proxy :%d -> %s keep=%.2f min_tokens=%d head=%d tail=%d unit=%s roles=%s" % (PORT, BACKEND, KEEP_RATIO, PRUNE_MIN_TOKENS, HEAD_TOKENS, TAIL_TOKENS, UNIT, sorted(ROLES)))
     _log("v5: SC_SCALE_TOK=%d SC_TERMS_ON_DEMAND=%d SC_GC=%d SC_GRAPH=%d (graphs=%s) SC_GRAPH_TAIL=%s SC_GRAPH_HCHUNK=%d SC_SDPA=%s (timer p_*)" % (
         SC_SCALE_TOK, SC_TERMS_ON_DEMAND, SC_GC, SC_GRAPH, sorted(_scorer._graphs) if _scorer is not None else "-", SC_GRAPH_TAIL, SC_GRAPH_HCHUNK, SC_SDPA or "-"))

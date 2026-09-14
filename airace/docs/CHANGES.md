@@ -1,7 +1,8 @@
 # What we changed in vLLM v0.28.0
 
-Our code lives in **`vllm/airace/`** (new package) and **`third_party/vllm-flash-attn/`** (the attention
-kernel). The engine itself is upstream v0.28.0 with small call sites, every one of them marked:
+Our code lives in **`vllm/airace/`** (new package), **`airace/`** (proxy, scripts, tools, docs) and
+**`third_party/vllm-flash-attn/`** (the attention kernel). The engine itself is upstream v0.28.0 with small
+call sites in 24 files under `vllm/`, plus three build files. Every one of them is marked:
 
 ```bash
 git diff v0.28.0 --stat -- vllm/      # what we touched
@@ -29,6 +30,8 @@ never needs a rebuild: with all of them off the engine behaves exactly like stoc
 | `vllm/airace/gdn_strided.py` | 185 | stride-aware GDN recurrent kernel (no `cat`/`contiguous` copies) |
 | `vllm/airace/ptail.py` | 390 | prefix-cache checkpoint at the end of the prompt (scheduler side) |
 | `vllm/airace/ptail_rt.py` | 95 | state shared between scheduler, runner and GDN core |
+| `airace/proxy/spec_prefill_proxy.py` | 1,113 | the speculative-prefill proxy (OpenAI-compatible front end) |
+| `airace/proxy/dashboard.py` | 330 | the serving console at `GET /`, read-only and off the request path |
 
 ---
 
@@ -83,6 +86,7 @@ never needs a rebuild: with all of them off the engine behaves exactly like stoc
 | `cmake/external_projects/vllm_flash_attn.cmake` | build vllm-flash-attn from `third_party/vllm-flash-attn` when it is present |
 | `third_party/vllm-flash-attn/CMakeLists.txt` | `FA3_AIRACE_QWEN38_ONLY`: head_dim 256 only, FP8 two-level accumulation off, fp16 off |
 | `setup.py` | ship `vllm/airace/configs/*.json` |
+| `docker/Dockerfile` | copy `third_party/` into the compile stage, so a source build uses our vendored FA3 fork instead of fetching upstream |
 
 ---
 

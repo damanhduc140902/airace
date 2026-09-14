@@ -4,17 +4,20 @@
     ERS = mean_i ( w * s_ttft + (1 - w) * s_tpot )
     s   = clamp((C - x) / (C - F), 0, 1) ** gamma
 
-  btc       TTFT F=100 ms C=2000 ms | TPOT F=1 ms C=50 ms     <-- the official scale (gamma 2, w 0.5)
+  btc       TTFT F=100 ms C=2000 ms | TPOT F=1 ms C=50 ms     <-- the scale that counts (gamma 2, w 0.5)
             A request above 2000 ms TTFT or 50 ms TPOT scores zero on that component; one below the
-            floor is clamped at 1.0 and cannot be improved further.
-  simulate  F=0/0, C=6000/100. The lowest floor the formula allows, so s = (1 - x/C)^2 and no request
-            ever reaches 1.0: every improvement at any latency shows up in the score. Useful for
-            comparing two configurations whose requests are mostly already clamped on the official
-            scale, and for reading numbers measured before the official scale was published.
+            floor is clamped at 1.0, and making it faster earns nothing more.
+  simulate  F=0/0, C=6000/100. The lowest floor the formula allows (F must be < C, and a latency is
+            never negative), so s = (1 - x/C)^2 and no request ever reaches 1.0: every improvement at
+            any latency shows up in the score. Useful for comparing two configurations whose requests
+            are mostly already clamped on the btc scale, and for reading numbers measured before the
+            btc scale was published.
   official  F=200/8, C=6000/100  - the round-2 scale, kept to compare against older runs.
   strict    F=20/1, C=6000/100   - an intermediate scale.
 
-Only the floors differ, so "dead request" (s = 0) means the same thing on all four.
+simulate, official and strict share the ceilings 6000/100 and differ only in their floors, so a "dead
+request" (s = 0) means the same thing on those three. btc has its own, lower ceilings (2000/50 ms), so
+it kills requests that the other three still score.
 
 NOTE: ERS is a MEAN over requests, not a percentile. Percentiles are for diagnosis and tie-breaks only.
 """
@@ -45,14 +48,14 @@ class Scale:
 
 
 def pct(sorted_list, q):
-    """Giu nguyen cach tinh cua ban round 1/2 de so sanh duoc voi so cu."""
+    """Keep the round 1/2 formula unchanged so the numbers stay comparable with the old ones."""
     if not sorted_list:
         return float("nan")
     return sorted_list[min(len(sorted_list) - 1, int(q * len(sorted_list)))]
 
 
 def parse(path, phase="profiling"):
-    """Doc file mot lan, tra ve do tre THO. Khong cham diem o day."""
+    """Read the file once and return RAW latencies. No scoring here."""
     n = zero = 0
     ttfts, tpots, osls, isls = [], [], [], []
     with open(path, encoding="utf-8") as fh:
@@ -87,7 +90,7 @@ def parse(path, phase="profiling"):
 
 
 def score(raw, sc):
-    """Cham diem tap do tre tho theo mot thang. zero-request tinh 0 diem."""
+    """Score the raw latency set on one scale. A zero-request scores 0."""
     n = raw["n"]
     if not n:
         return None
@@ -129,24 +132,24 @@ def main():
         description=__doc__)
     ap.add_argument("paths", nargs="*",
                     default=["artifacts/*/*/profile_export.jsonl"],
-                    help="glob toi profile_export.jsonl")
+                    help="glob to profile_export.jsonl")
     ap.add_argument("--phase", default="profiling",
-                    help="benchmark_phase can lay (mac dinh: profiling)")
+                    help="benchmark_phase to take (default: profiling)")
     ap.add_argument("--f-ttft", type=float, default=0.0,
-                    help="floor TTFT thang SIMULATE, ms (mac dinh 0 = thap nhat co the)")
+                    help="TTFT floor of the SIMULATE scale, ms (default 0 = lowest possible)")
     ap.add_argument("--c-ttft", type=float, default=6000.0)
     ap.add_argument("--f-tpot", type=float, default=0.0,
-                    help="floor TPOT thang SIMULATE, ms (mac dinh 0 = thap nhat co the)")
+                    help="TPOT floor of the SIMULATE scale, ms (default 0 = lowest possible)")
     ap.add_argument("--c-tpot", type=float, default=100.0)
     ap.add_argument("--f-ttft-btc", type=float, default=100.0,
-                    help="floor TTFT thang BTC, ms (BTC cong bo 2026-09-08)")
+                    help="TTFT floor of the BTC scale, ms (published by BTC 2026-09-08)")
     ap.add_argument("--c-ttft-btc", type=float, default=2000.0)
     ap.add_argument("--f-tpot-btc", type=float, default=1.0,
-                    help="floor TPOT thang BTC, ms")
+                    help="TPOT floor of the BTC scale, ms")
     ap.add_argument("--c-tpot-btc", type=float, default=50.0)
     ap.add_argument("--gamma", type=float, default=2.0)
     ap.add_argument("--w", type=float, default=0.5)
-    ap.add_argument("--json", default="", help="ghi ket qua ra file JSON")
+    ap.add_argument("--json", default="", help="write results to a JSON file")
     a = ap.parse_args()
 
     btc = Scale("btc", a.f_ttft_btc, a.c_ttft_btc, a.f_tpot_btc, a.c_tpot_btc,
@@ -208,8 +211,8 @@ def main():
 
     print()
     print("=" * 104)
-    print("  DO TRE THO - khong kep, khong chuan hoa. Day moi la thuoc do kernel.")
-    print("  TTFT/TPOT tinh bang ms, ISL/OSL bang token.")
+    print("  RAW LATENCY - not clamped, not normalised. This is what the kernels actually did.")
+    print("  TTFT/TPOT in ms, ISL/OSL in tokens.")
     print("=" * 104)
     for metric, fmt in (("ttft", "%9.0f"), ("tpot", "%9.2f"),
                         ("isl", "%9.0f"), ("osl", "%9.0f")):
@@ -233,7 +236,7 @@ def main():
             print("  [%s] thang BTC: %d/%d request da kep TTFT@1.0 (<=%gms), %d/%d kep TPOT@1.0 (<=%gms)."
                   % (r["run"], s["sat_ttft"], tot, btc.f_ttft,
                      s["sat_tpot"], tot, btc.f_tpot))
-            print("    -> phan da kep khong con an diem; cai thien them chi giup cac request CHUA kep.")
+            print("    -> a clamped request cannot score any higher; further work only pays on the rest.")
         else:
             print("  [%s] thang BTC: 0 request kep 1.0" % r["run"])
         if s["dead_ttft"] or s["dead_tpot"]:

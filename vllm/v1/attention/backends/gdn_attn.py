@@ -19,7 +19,7 @@ _GM2_SHARED_NAMES = ("spec_sequence_masks", "spec_token_indx", "non_spec_token_i
 
 
 def _gm2_gather_idx(seq_lens, kv_cache_spec, mamba_cache_mode):
-    """[gdnmemo2] chi so gather cua mamba_get_block_table_tensor (che do align) - KHONG phu thuoc nhom -> tinh 1 lan/buoc."""
+    """[gdnmemo2] gather indices of mamba_get_block_table_tensor (align mode) - does NOT depend on the group -> compute once per step."""
     if mamba_cache_mode in ("all", "none"):
         return None
     start_indices = (seq_lens - 1) // kv_cache_spec.block_size
@@ -196,7 +196,7 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
             dtype=torch.int32,
             device=device,
         )
-        # [gdnmemo2] alias cac buffer khong phu thuoc nhom giua moi builder GDN (capture graph xay ra sau -> graph doc cung dia chi)
+        # [gdnmemo2] alias the group-independent buffers across every GDN builder (graph capture happens later -> the graph reads the same addresses)
         if _GM2:
             _sk = (str(device), int(self.decode_cudagraph_max_bs), int(self.num_spec))
             _sh = GDNAttentionMetadataBuilder._shared
@@ -212,7 +212,7 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
                 GDNAttentionMetadataBuilder._n_builders > 1, _GM2_CHECK), flush=True)
 
     def _gm2_check(self, meta, common_prefix_len, m, num_accepted_tokens, num_decode_draft_tokens_cpu, fast_build):
-        """[gdnmemo2] so ket qua duong nhanh voi _build_full (chi N lan dau)."""
+        """[gdnmemo2] compare the fast-path result against _build_full (first N calls only)."""
         GDNAttentionMetadataBuilder._gm2_checked += 1
         fast = {k: getattr(meta, k).clone() for k in ("spec_state_indices_tensor", "spec_sequence_masks", "spec_token_indx",
                                                         "spec_query_start_loc", "num_accepted_tokens") if getattr(meta, k) is not None}
@@ -304,7 +304,7 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
                 (tuple(m.seq_lens_cpu_upper_bound[:_nr].tolist()) if getattr(m, "seq_lens_cpu_upper_bound", None) is not None
                  else id(m.seq_lens)),   # CPU-side per-request upper bound (no D2H sync); seq_lens_cpu would sync
                 None if num_decode_draft_tokens_cpu is None else tuple(num_decode_draft_tokens_cpu[:_nr].tolist()),
-                id(m.seq_lens), id(m.query_start_loc_cpu),   # [gdnmemo2] cung object cho moi nhom trong 1 buoc (id(num_accepted_tokens) doi moi nhom)
+                id(m.seq_lens), id(m.query_start_loc_cpu),   # [gdnmemo2] the same object for every group within one step (id(num_accepted_tokens) changes per group)
                 self.num_spec,
                 self.use_spec_decode,
             )
@@ -320,7 +320,7 @@ class GDNAttentionMetadataBuilder(AttentionMetadataBuilder[GDNAttentionMetadata]
             )
         memo = GDNAttentionMetadataBuilder._memo
         if memo is not None and memo["key"] == key and aux_fullcg(memo):
-            # [gdnmemo2] buoc decode thuan (spec, full-cudagraph): chi state indices cua nhom nay khac
+            # [gdnmemo2] pure decode step (spec, full-cudagraph): only this group's state indices differ
             meta0, aux = memo["meta"], memo["aux"]
             bs, n = aux["batch_size"], aux["num_spec_decodes"]
             gidx = aux["gather_idx"]

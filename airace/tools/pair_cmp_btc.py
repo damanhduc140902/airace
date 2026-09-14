@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""pair_cmp_btc.py TAG_A TAG_B - ghep tung request giua hai bench BTC (conc 20, mcl 500000)
-va so TTFT. Ban BTC cua tools/pair_cmp.py: doi duong dan artifact (-btc-c20-mcl500000-)
-va doi thang s_ttft sang cua BTC (F=100 ms, C=2000 ms) thay vi 0/6000 cu.
+"""pair_cmp_btc.py TAG_A TAG_B - pair up every request across two BTC benches (conc 20, mcl 500000)
+and compare TTFT. The BTC version of tools/pair_cmp.py: swaps the artifact path (-btc-c20-mcl500000-)
+and puts s_ttft on the BTC scale (F=100 ms, C=2000 ms) instead of the old 0/6000.
 
-DUNG CAI NAY, DUNG DUNG DELTA ERS THO: nhieu run-to-run cung cau hinh khoang +/-0.006 ERS,
-nen chenh nho hon nguong do khong phai tin hieu. Ghep cap tung request thi thay duoc.
+USE THIS, DO NOT USE THE RAW ERS DELTA: run-to-run noise at the same config is about +/-0.006 ERS,
+so a delta smaller than that threshold is not a signal. Pairing request by request does show it.
 """
 import json, sys, os, statistics as st
 
@@ -29,7 +29,7 @@ def load(tag):
         if os.path.exists(alt):
             p = alt
         else:
-            raise SystemExit("khong thay artifact cho tag %r:\n  %s" % (tag, p))
+            raise SystemExit("no artifact found for tag %r:\n  %s" % (tag, p))
     d = {}
     for l in open(p, encoding="utf-8"):
         l = l.strip()
@@ -54,7 +54,7 @@ if len(sys.argv) < 3:
 a, b = load(sys.argv[1]), load(sys.argv[2])
 common = sorted(set(a) & set(b), key=lambda k: b[k] - a[k])
 if not common:
-    raise SystemExit("khong ghep duoc cap nao")
+    raise SystemExit("no request could be paired between the two runs")
 d = [b[k] - a[k] for k in common]
 print("%s: n=%d  %s: n=%d  cap ghep=%d" % (sys.argv[1], len(a), sys.argv[2], len(b), len(common)))
 print("delta TTFT (B-A) ms: median %+.0f mean %+.0f ; B nhanh hon o %d/%d"

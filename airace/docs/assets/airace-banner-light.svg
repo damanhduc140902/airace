@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 190" width="900" height="190" role="img" aria-label="airace">
+  <rect width="900" height="190" rx="16" fill="#ffffff"/>
+  <g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">
+    <text x="450" y="92" text-anchor="middle" font-size="68" font-weight="800" letter-spacing="-2.5" fill="#1f2328">ai<tspan fill="#0969da">race</tspan></text>
+    <text x="450" y="128" text-anchor="middle" font-size="18" fill="#59636e">Qwen3.8-27B-FP8 on a single H200, three and a half times faster</text>
+    <g font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,monospace" font-size="13">
+      <rect x="236" y="146" width="188" height="28" rx="14" fill="#f6f8fa" stroke="#d0d7de"/>
+      <text x="330" y="165" text-anchor="middle" fill="#59636e">vLLM v0.28.0 fork</text>
+      <rect x="436" y="146" width="228" height="28" rx="14" fill="#ddf4ff" stroke="#0969da" stroke-opacity=".45"/>
+      <text x="550" y="165" text-anchor="middle" fill="#0969da">ERS 0.2327 &#8594; 0.8727</text>
+    </g>
+  </g>
+</svg>

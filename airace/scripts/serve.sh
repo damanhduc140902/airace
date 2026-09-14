@@ -17,7 +17,6 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 
 [ -f "$MODEL/config.json" ]  || die "target checkpoint not found: $MODEL (set MODEL=...)"
 [ -f "$DRAFT/config.json" ]  || die "DFlash2 drafter not found: $DRAFT (set DRAFT=...; hf download z-lab/Qwen3.8-27B-DFlash2)"
-[ -f "$FA_SO" ]              || die "FA3 kernel not found: $FA_SO (build it: bash airace/scripts/build_kernel.sh)"
 docker image inspect "$IMG" >/dev/null 2>&1 || die "image $IMG not found (build it: bash airace/scripts/build_image.sh)"
 
 echo "== airace serve: image=$IMG  proxy=$PROXY keep=$KEEP  asd_b=${VLLM_ASD_B:-16} ngram=${VLLM_NGRAM_N:-6} dec=$DEC  ($(date -u +%H:%M:%S) UTC)"
@@ -68,7 +67,19 @@ MOUNTS=(-v "$MODEL":/models/Qwen3.8-27B-FP8:ro
         -v "$CACHE":/root/.cache/vllm
         -v "$HOME/cache/triton":/root/.triton
         -v "$HOME/cache/humming-jit":/root/.humming
-        -v "$FA_SO":/usr/local/lib/python3.12/dist-packages/vllm/vllm_flash_attn/_vllm_fa3_C.abi3.so:ro)
+        )
+# The FA3 kernel: mounted when a build of it is on disk (the overlay image ships the stock one), and
+# simply left alone for a FULL=1 source build, where the image already contains ours.
+if [ -n "${FA_SO:-}" ] && [ -f "$FA_SO" ]; then
+  MOUNTS+=(-v "$FA_SO":/usr/local/lib/python3.12/dist-packages/vllm/vllm_flash_attn/_vllm_fa3_C.abi3.so:ro)
+  FA_DESC="$(basename "$FA_SO")"
+else
+  FA_DESC="built into $IMG"
+  echo "-- no kernel file at ${FA_SO:-<unset>}, using the one inside the image."
+  echo "   Correct for a FULL=1 source build. On the overlay image it means the STOCK vLLM kernel:"
+  echo "   no D9 layout and two-level accumulation on, which is 2-3x slower on attention."
+  echo "   Build ours with: bash airace/scripts/build_kernel.sh"
+fi
 if [ "${VLLM_FIX_K2:-0}" = 1 ]; then
   [ -f "$DGX_SO" ] || die "VLLM_FIX_K2=1 needs the patched DeepGEMM build at $DGX_SO (see third_party/deepgemm-k2/README.md)"
   MOUNTS+=(-v "$DGX_SO":/usr/local/lib/python3.12/dist-packages/vllm/third_party/deep_gemm/_C.cpython-312-x86_64-linux-gnu.so:ro
@@ -76,7 +87,7 @@ if [ "${VLLM_FIX_K2:-0}" = 1 ]; then
   ENVS+=(-e DG_X_K2=1 -e DG_X_K2_MAX_K="${K2_MAX_K:-8192}")
 fi
 
-echo "-- engine: name=$NAME port=$VPORT gpu_util=$GPU_UTIL kv_offload=${OFFLOAD_GB}GiB shm=${SHM_GB}g fa=$(basename "$FA_SO")"
+echo "-- engine: name=$NAME port=$VPORT gpu_util=$GPU_UTIL kv_offload=${OFFLOAD_GB}GiB shm=${SHM_GB}g fa=$FA_DESC"
 docker run -d --name "$NAME" --gpus all --network host --shm-size="${SHM_GB}g" --ulimit memlock=-1 \
   "${MOUNTS[@]}" "${ENVS[@]}" "$IMG" /models/Qwen3.8-27B-FP8 "${ARGS[@]}" >/dev/null \
   || die "docker run failed"

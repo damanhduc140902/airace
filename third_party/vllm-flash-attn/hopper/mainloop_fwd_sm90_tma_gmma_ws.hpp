@@ -365,10 +365,10 @@ struct CollectiveMainloopFwdSm90 {
 
     // These are tuned for speed. They don't affect correctness.
     static constexpr bool UseSchedulerBarrier = (IntraWGOverlap
-        ? (NumMmaWarpGroups >= 2) && (!Is_FP8 ? kHeadDim <= 128 : (kHeadDim >= 128 && kHeadDim < 256))  // evo5: hd256 fp8 khong ping-pong (+2% prefill, do evo4a)
+        ? (NumMmaWarpGroups >= 2) && (!Is_FP8 ? kHeadDim <= 128 : (kHeadDim >= 128 && kHeadDim < 256))  // evo5: no ping-pong for hd256 fp8 (+2% prefill, from evo4a)
         : NumMmaWarpGroups == 2)
         && !LargeHeadDimV;
-    static constexpr bool RescaleOBeforeGemm = kHeadDim > 128 && !Is_FP8 && IntraWGOverlap;  // D9: giong packed
+    static constexpr bool RescaleOBeforeGemm = kHeadDim > 128 && !Is_FP8 && IntraWGOverlap;  // D9: same as the packed path
 
     // Host side kernel arguments
     struct Arguments {
@@ -385,7 +385,7 @@ struct CollectiveMainloopFwdSm90 {
         ShapeQKV const shape_K_new;
         StrideQK const stride_K_new;
         Element const* const ptr_V_new;
-        StrideQK const stride_V_new;  // D9: V_new luon row-major (AppendKV tat); StrideV colmajor lam lech kieu
+        StrideQK const stride_V_new;  // D9: V_new is always row-major (AppendKV off); a colmajor StrideV would be a type mismatch
         Element const* const ptr_Qv;
         StrideQK const stride_Qv;
         Element const* const ptr_rotary_cos;
@@ -435,9 +435,9 @@ struct CollectiveMainloopFwdSm90 {
         ShapeQKV const shape_K_new;
         StrideQK const stride_K_new;
         Element const* const ptr_V_new;
-        StrideQK const stride_V_new;  // D9: V_new luon row-major (AppendKV tat); StrideV colmajor lam lech kieu
+        StrideQK const stride_V_new;  // D9: V_new is always row-major (AppendKV off); a colmajor StrideV would be a type mismatch
         Element const* const ptr_Qv;
-        StrideQK const stride_Qv;  // D9: Qv row-major nhu Arguments
+        StrideQK const stride_Qv;  // D9: Qv row-major, as in Arguments
         ShapeQvPacked const shape_Qv_packed;
         StrideQPacked const stride_Qv_packed;
         Element const* const ptr_rotary_cos;
@@ -732,7 +732,7 @@ struct CollectiveMainloopFwdSm90 {
         PagedKVManager_t paged_kv_manager(
             params.ptr_pagetable, params.shape_pagetable, params.stride_pagetable,
             params.ptr_K, params.shape_K, params.stride_K,
-            params.ptr_V, params.headdim_v, cute::conditional_return<!V_colmajor>(params.stride_V, StrideQK{}),  // D9: PagedKVManager chi dung stride V o duong non-TMA
+            params.ptr_V, params.headdim_v, cute::conditional_return<!V_colmajor>(params.stride_V, StrideQK{}),  // D9: PagedKVManager only uses stride_V on the non-TMA path
             params.page_size_divmod, params.blockN_per_page_size_divmod,
             bidb_kv, bidh_kv, thread_idx, seqlen_info.seqlen_k - n_offset, seqlen_info.leftpad_k + n_offset, bidb_kv_idx
         );
@@ -1231,7 +1231,7 @@ struct CollectiveMainloopFwdSm90 {
             Tensor tOrP_acc = make_tensor(tSrS.data(), flash::convert_layout_acc_Aregs<TiledMmaPV>(tSrS.layout()));
             Tensor tOrP = make_tensor_like<Element>(tOrP_acc);
             convert_type_out(tOrP_acc, tOrP);
-            if constexpr (false) { flash::permute_Aregs_fp8(tOrP); }  // D9: gmem da hoan vi
+            if constexpr (false) { flash::permute_Aregs_fp8(tOrP); }  // D9: gmem is already permuted
             if constexpr (!MmaPV_is_RS) { write_P_to_smem(tOrP); }
             if constexpr (!MmaPV_is_RS) { arrive_on_P_write_barrier(); }
             --n_block;
@@ -1274,7 +1274,7 @@ struct CollectiveMainloopFwdSm90 {
                 }
                 if constexpr (Is_FP8) { flash::permute_Cregs_fp8(tSrS); }  // D9
                 convert_type_out(make_tensor(tSrS.data(), tOrP.layout()), tOrP);
-                if constexpr (false) { flash::permute_Aregs_fp8(tOrP); }  // D9: gmem da hoan vi
+                if constexpr (false) { flash::permute_Aregs_fp8(tOrP); }  // D9: gmem is already permuted
                 if constexpr (!MmaPV_is_RS) { write_P_to_smem(tOrP); }
                 if constexpr (!RescaleOBeforeGemm) { softmax.rescale_o(tOrO, scores_scale); }
                 if constexpr (!MmaPV_is_RS) { arrive_on_P_write_barrier(); }
@@ -1376,7 +1376,7 @@ struct CollectiveMainloopFwdSm90 {
                 Tensor tOrP_acc = make_tensor(tSrS.data(), flash::convert_layout_acc_Aregs<TiledMmaPV>(tSrS.layout()));
                 Tensor tOrP = make_tensor_like<Element>(tOrP_acc);
                 convert_type_out(tOrP_acc, tOrP);
-                if constexpr (false) { flash::permute_Aregs_fp8(tOrP); }  // D9: gmem da hoan vi
+                if constexpr (false) { flash::permute_Aregs_fp8(tOrP); }  // D9: gmem is already permuted
                 if constexpr (!MmaPV_is_RS) { write_P_to_smem(tOrP); }
                 if constexpr (!Is_first_iter) { softmax.rescale_o(tOrO, scores_scale); }
                 if constexpr (!MmaPV_is_RS && !MmaPV_use_RS_WG1) { arrive_on_P_write_barrier(); }
@@ -1696,7 +1696,7 @@ struct CollectiveMainloopFwdSm90 {
         PagedKVManager_t paged_kv_manager(
             params.ptr_pagetable, params.shape_pagetable, params.stride_pagetable,
             params.ptr_K, params.shape_K, params.stride_K,
-            params.ptr_V, params.headdim_v, cute::conditional_return<!V_colmajor>(params.stride_V, StrideQK{}),  // D9: PagedKVManager chi dung stride V o duong non-TMA
+            params.ptr_V, params.headdim_v, cute::conditional_return<!V_colmajor>(params.stride_V, StrideQK{}),  // D9: PagedKVManager only uses stride_V on the non-TMA path
             params.page_size_divmod, params.blockN_per_page_size_divmod,
             bidb_kv, bidh_kv, thread_idx, seqlen_k_new, offset_k, bidb_kv_idx
             // passing offset_k instead of leftpad_k will move the PageTable pointer to the right position

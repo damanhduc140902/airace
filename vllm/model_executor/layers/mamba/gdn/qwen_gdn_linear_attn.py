@@ -252,8 +252,8 @@ def fi_chunk_gated_delta_rule(
     cu_seqlens: torch.Tensor | None = None,
     use_qk_l2norm_in_kernel: bool = True,
     output: torch.Tensor | None = None,
-    use_cp=None,       # [ptail] None -> quyet dinh goc (wrapper _gdn_graph / auto); True/False -> ep
-    ckpt=None,         # [ptail] (state_checkpoints fp32 [total,H,K,V], checkpoint_cu_starts int64 [R+1], every_n) -> FlashInfer ghi state
+    use_cp=None,       # [ptail] None -> keep the original decision (wrapper _gdn_graph / auto); True/False -> force it
+    ckpt=None,         # [ptail] (state_checkpoints fp32 [total,H,K,V], checkpoint_cu_starts int64 [R+1], every_n) -> FlashInfer writes the states
 ):
     from flashinfer.gdn_prefill import (
         chunk_gated_delta_rule as chunk_gated_delta_rule_fi,
@@ -2126,9 +2126,9 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
 
 
 # --------------------------------------------------------------------------- [ptail]
-# Checkpoint state GDN tai vi tri T (boi cua 64 tinh tu dau chunk) cua chunk prefill cuoi: FlashInfer chunk_gated_delta_rule
-# non-CP voi state_checkpoints ghi dung state fp32 noi bo (bitwise voi run khong checkpoint - op-test ptail_ckpt_test.py),
-# roi copy bf16 vao slot "cow" cua nhom KV nay + conv state (3 token input truoc T). Scheduler (_ptail.py) dang ky prefix-cache.
+# Checkpoint the GDN state at position T (a multiple of 64 from the chunk start) of the last prefill chunk: non-CP FlashInfer chunk_gated_delta_rule
+# with state_checkpoints writes out exactly its internal fp32 state (bitwise identical to a run without checkpointing - op-test ptail_ckpt_test.py),
+# then copy bf16 into this KV group's "cow" slot + conv state (the 3 input tokens before T). Scheduler (_ptail.py) registers the prefix-cache entry.
 def _ptail_rt():
     if not _AIRACE_PTAIL:
         return None
@@ -2170,7 +2170,7 @@ def _ptail_plan(layer, md):
         n = math.gcd(n, off)
     counts = [ln // n for ln in lens]
     total = sum(counts)
-    single_cp = (R == 1 and lens[0] > RT.CP_MIN)   # ban goc se dung CP (eager 1 sequence dai)
+    single_cp = (R == 1 and lens[0] > RT.CP_MIN)   # the original would use CP here (eager, one long sequence)
     if single_cp and RT.CP_MODE == "skip":
         for _, _, _, row in sel:
             RT.STEP["fulfilled"][row_req.get(row)] = False
@@ -2208,7 +2208,7 @@ def _ptail_finish(layer, plan, kw, ssm_state, conv_state, x_in_T, check_args, ou
         RT.STEP["fulfilled"][row_req.get(row)] = True
     RT.STAT["ck_feature"] += 1
     if RT.CHECK:
-        # so voi ban goc non-CP (khong checkpoint): output + state cuoi phai bitwise
+        # compare against the original non-CP run (no checkpointing): output + final state must be bitwise identical
         o2, fin2 = layer.chunk_gated_delta_rule(
             output_final_state=True, use_qk_l2norm_in_kernel=False, output_direct=None, use_cp=False, **check_args)
         o1 = out if out.dim() == 3 else out.squeeze(0)

@@ -107,12 +107,12 @@ public:
 
       constexpr int32_t blocks_per_group = MAX(kMaxGroupSize / BlockShape::K, kAsBlocksPerWord);
       constexpr int32_t bpg = blocks_per_group > 1 ? blocks_per_group : 1;
-      // bpg == 1 nghia la mot nhom scale nam gon trong dung mot K-block, nen
-      // loader_bs::counter luon 0 va khong co trang thai nao vuot ranh gioi block.
-      // Khi do viec can chinh quota theo kNumStages chi lam quota bi lam tron LEN
-      // (gate_up 42 -> 44, down 21 -> 24) khien 8..18 SM ngoi khong, chu khong
-      // bao ve gi ca. phases[] cua producer/consumer la parity theo tung mbarrier
-      // va ca hai di cung chuoi stage_id roi cung break tai cung slice_iters.
+      // bpg == 1 means one scale group fits entirely inside a single K-block, so
+      // loader_bs::counter is always 0 and no state ever crosses a block boundary.
+      // In that case, aligning the quota to kNumStages only rounds it UP
+      // (gate_up 42 -> 44, down 21 -> 24) and leaves 8..18 SMs idle; it protects
+      // nothing. The producer and consumer phases[] are per-mbarrier parity bits,
+      // and both walk the same stage_id sequence and break at the same slice_iters.
       constexpr int32_t align_iters =
           bpg > 1 ? bpg / ct_gcd(bpg, (int32_t)kNumStages) * (int32_t)kNumStages : 1;
       if constexpr (align_iters > 1) {

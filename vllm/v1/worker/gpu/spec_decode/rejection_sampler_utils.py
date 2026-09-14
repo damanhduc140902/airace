@@ -535,7 +535,7 @@ def _rejection_kernel(
     trace_cnt_ptr,
     trace_max,
     trace_rec,
-    trace_step,   # float: Triton chuyen biet hoa doi so int == 1 thanh hang Python -> .to() se loi
+    trace_step,   # float: Triton specializes an int arg == 1 into a Python constant -> .to() errors out
     asd_refill,
     asd_free_eps,
     asd_b,
@@ -580,8 +580,8 @@ def _rejection_kernel(
     verifying = True
 
     asd_spent = tl.load(asd_state_ptr + req_state_idx).to(tl.float32)
-    # Vung sau EOS: request da phat <|im_end|>/<|endoftext|> nhung bench (ignore_eos) van ep sinh tiep.
-    # Van ban do khong ai doc (GPQA dung o EOS) nen o day dung bo tham so noi long rieng.
+    # Post-EOS region: the request already emitted <|im_end|>/<|endoftext|> but the benchmark (ignore_eos) keeps forcing it to generate.
+    # Nobody reads that text (GPQA stops at EOS), so here we use a separate, more relaxed set of parameters.
     eff_b = asd_b
     eff_g = asd_g
     eff_m = asd_m
@@ -762,7 +762,7 @@ def _rejection_kernel(
                     asd_nblk += (_gate & (_ok.to(tl.int32) == 0)).to(tl.int32)
                     _exc_cost = tl.where(_ok, _regret, 0.0)
                     if FREE_ON:
-                        _ok_m = _ok & (_regret > asd_free_eps)   # chi exception "dat" moi an suat M
+                        _ok_m = _ok & (_regret > asd_free_eps)   # only "expensive" exceptions eat into the M quota
                     else:
                         _ok_m = _ok
                     acc2 = base_acc | _ok
@@ -840,7 +840,7 @@ def _rejection_kernel(
             asd_cost += pend_cost
 
     if FLY_ON or TRACE_ON:
-        # accepted_length co the nho hon vi tri quet cuoi -> lay lai lse dung o vi tri bi tu choi.
+        # accepted_length can be lower than the last scanned position -> recompute the lse at the rejected position.
         if (not USE_BLOCK_VERIFICATION) and (not is_greedy) and accepted_length < num_draft_tokens:
             target_lse = _compute_global_logsumexp(
                 target_local_max_ptr,

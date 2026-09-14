@@ -345,6 +345,9 @@ COPY pyproject.toml setup.py CMakeLists.txt ./
 COPY tools/build_rust.py tools/build_rust.py
 COPY cmake cmake/
 COPY csrc csrc/
+# [airace] the vendored FA3 fork (third_party/vllm-flash-attn) is the attention kernel we serve;
+# without it cmake/external_projects/vllm_flash_attn.cmake falls back to fetching upstream.
+COPY third_party third_party/
 COPY vllm/envs.py vllm/envs.py
 COPY vllm/__init__.py vllm/__init__.py
 

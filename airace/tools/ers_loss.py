@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""ers_loss.py <profile_export.jsonl> - phan ra MAT DIEM ERS theo thang BTC (2026-09-08).
+"""ers_loss.py <profile_export.jsonl> - break down ERS SCORE LOSS on the BTC scale (2026-09-08).
 
     ERS = mean_i(0.5*s_ttft + 0.5*s_tpot),  s = clamp((C-x)/(C-F),0,1)^2
     TTFT: F=100 ms  C=2000 ms      TPOT: F=1 ms  C=50 ms
 
-Vi sao can cai nay thay vi chi nhin ERS: san F=100 ms nghia la request nhanh hon
-100 ms da KEP 1.0 (toi uu them khong duoc diem nao), con tran C=2000 ms nghia la
-request cham hon 2 s da mat trang (cuu no ve 2.0 s cung khong duoc diem). Diem chi
-con chay o KHOANG GIUA, nen phai biet mat diem nam o dai nao truoc khi toi uu.
+Why this exists instead of just looking at ERS: the floor F=100 ms means a request faster than
+100 ms is already CLAMPED at 1.0 (optimizing it further earns nothing), and the ceiling C=2000 ms
+means a request slower than 2 s has already lost everything (dragging it back to 2.0 s earns
+nothing). Score only moves in the MIDDLE BAND, so find which band the loss is in before optimizing.
 
-In: mat diem theo dai TTFT / TPOT, TTFT theo ISL (de biet prefill co phai thu pham
-khong), va do nhay "neu bot duoc N ms TTFT / TPOT x f thi ERS len bao nhieu".
-Phan do nhay la TINH LAI TREN SO DA DO, khong phai ket qua chay that.
+Prints: score loss by TTFT / TPOT band, TTFT by ISL (to tell whether prefill is the culprit),
+and sensitivity: "shave N ms off TTFT / scale TPOT by f, and ERS goes up by this much".
+The sensitivity part is RECOMPUTED FROM THE MEASURED NUMBERS, not a real run.
 """
 import json, sys
 
@@ -59,7 +59,7 @@ def main():
     ers = sum(0.5 * s(t, F_T, C_T) + 0.5 * s(p, F_P, C_P) for t, p, _, _ in rows) / n
     print("N=%d (loi/huy=%d, tinh 0 diem)  ERS(BTC)=%.4f" % (n, zero, ers))
     if zero:
-        print("  !! %d request loi -> mat thang %.4f ERS. Kiem tra max-model-len (xem serve_btc.sh)."
+        print("  !! %d requests errored -> %.4f ERS lost outright. Check --max-model-len (see airace/scripts/serve.sh)."
               % (zero, 1.0 * zero / n))
     print()
     print("MAT DIEM THEO DAI TTFT (moi request dong gop toi da 0.5):")
@@ -89,7 +89,7 @@ def main():
                  sum(r[3] for r in sel) / len(sel)))
     print("  -> tong mat tu TPOT: %.4f" % totp)
     print()
-    print("TTFT THEO ISL (neu p50 khong tang theo ISL -> thu pham la overhead co dinh, KHONG phai prefill):")
+    print("TTFT BY INPUT LENGTH (if p50 does not grow with ISL the cost is fixed overhead, NOT prefill):")
     for lo, hi in [(0, 10000), (10000, 50000), (50000, 100000), (100000, 200000), (200000, 10 ** 9)]:
         sel = sorted(r[0] for r in rows if lo <= r[2] < hi)
         if not sel:
@@ -99,7 +99,7 @@ def main():
                  sel[min(len(sel) - 1, int(.9 * len(sel)))], sel[-1],
                  sum(1 for x in sel if x > 2000)))
     print()
-    print("DO NHAY (tinh lai tren so da do, KHONG phai ket qua chay that):")
+    print("SENSITIVITY (recomputed on the measured latencies, NOT a new run):")
     for d in (25, 50, 75, 100, 150):
         e = sum(0.5 * s(max(t - d, 0), F_T, C_T) + 0.5 * s(p, F_P, C_P) for t, p, _, _ in rows) / n
         print("  moi request bot %3d ms TTFT : ERS %.4f  (%+.4f)" % (d, e, e - ers))

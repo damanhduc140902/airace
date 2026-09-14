@@ -78,13 +78,13 @@ public:
       if constexpr (kIsGroupInputScale)
         loader_as.load(smem.stages[stage_id].as, mma.arith.regs_as_as_ptr(buffer_id), k_iter_id);
       if constexpr (kIsGroupOrBlockWeightScale) {
-        // Dia chi doc weight-scale phu thuoc iter_id qua
+        // The weight-scale load address depends on iter_id through
         //   (k_warp_offset + iter_id * kPartMmaShapeK) / kWeightScaleGroupSize
-        // Voi group=128, kPartMmaShapeK=16, iter 0..3 -> offset 0,16,32,48; chia
-        // 128 deu ra 0 => dia chi BAT BIEN trong ca stage. SASS xac nhan: moi
-        // stage co 4 lenh LDS.64 y het nhau ([R17+0x4800] lap 4 lan).
-        // Iter 0 va 1 da nap dung gia tri vao ca hai o double-buffer, nen iter
-        // 2 va 3 chi nap lai chinh no -> bo di.
+        // With group=128, kPartMmaShapeK=16, iter 0..3 -> offset 0,16,32,48; all
+        // divide by 128 to 0 => the address is INVARIANT across the stage. SASS
+        // confirms: each stage has 4 identical LDS.64 instructions ([R17+0x4800]
+        // repeated 4 times). Iter 0 and 1 already load the right value into both
+        // double-buffer slots, so iter 2 and 3 only reload it -> skip them.
         constexpr uint32_t kBSGroupSize =
             Ctx::kWeightScaleGroupSize > 0 ? Ctx::kWeightScaleGroupSize : BlockShape::K;
         constexpr bool kBSConstOverWarpTile =
