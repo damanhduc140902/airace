@@ -1,45 +1,83 @@
 #!/usr/bin/env python3
-"""prune_proxy.py - Speculative-Prefill-style prompt pruning proxy truoc vLLM (OpenAI chat API).
+"""Speculative-prefill proxy: an OpenAI-compatible front end that prunes long messages before vLLM sees them.
 
-Y tuong: message user dai (>= PRUNE_MIN_TOKENS token) duoc rut gon con KEEP_RATIO bang diem quan trong tu model nho
-(surprisal / LLMLingua-style, don vi = dong hoac cau), giu nguyen HEAD/TAIL token dau-cuoi cua message. Quyet dinh
-XAC DINH theo noi dung message (cache theo sha256) -> cac luot sau cua cung hoi thoai gui lai message y het -> ban rut
-gon y het -> prefix cache cua vLLM van hit. Moi thu khac (system, assistant, tools, stream, reasoning parser) di qua nguyen ven.
+Every user or tool message of at least ``PRUNE_MIN_TOKENS`` tokens is reduced to a ``KEEP_RATIO`` fraction
+of itself, scored by a small model, keeping the first ``HEAD_TOKENS`` and last ``TAIL_TOKENS`` tokens
+intact. The decision is a pure function of the message content and is cached under ``sha256(message)``, so
+a later turn of the same conversation that re-sends the message gets byte-identical pruned text and vLLM's
+prefix cache still hits. Everything else (system messages, assistant turns, tool definitions, streaming,
+the reasoning parser) passes through untouched.
 
-Chay (trong image vLLM, co torch/transformers/aiohttp):
-  BACKEND=http://127.0.0.1:8001 PORT=8000 KEEP_RATIO=0.5 PRUNE_MIN_TOKENS=4096 SCORER=lm python3 prune_proxy.py
-Env: BACKEND, PORT, KEEP_RATIO (0..1, 1 = tat), PRUNE_MIN_TOKENS, HEAD_TOKENS (256), TAIL_TOKENS (512), SCORER (attn|lm|zlib|len|none),
-     attn = model nho (SCORER_MODEL) cham diem don vi bang attention tu "cau hoi" (message truoc/sau + user dau) toi token cua message, kieu SpecPrefill;
-     ATTN_LAYERS (6,9,12,15), ATTN_QTOK (256 token cau hoi), ATTN_WINDOW (8192 token/cua so), ATTN_BATCH (4). Quyet dinh dong bang theo hash message (lan dau).
-     SCORER_MODEL (Qwen/Qwen2.5-0.5B-Instruct), TARGET_TOKENIZER (/models/Qwen3.8-27B-FP8), UNIT (line|sentence|auto), LOG (0/1).
-Endpoint /prune_stats tra thong ke.
+Run it inside the vLLM image, which already has torch, transformers and aiohttp:
 
-=== prune_proxy2.py (duc-lab-9-9, 2026-09-08) = prune_proxy.py (md5 6739765068c2) + hai thay doi, moi thu khac y nguyen ===
-(1) QUERY cho scorer attn (`_query_for`): KHONG lay phan dau cua CHINH message dang cat lam "cau hoi"; neu message user dang cat la message
-    cuoi (khong co message sau) thi dung QUERY_SELF_TAIL ky tu CUOI cua no (cau hoi thuong nam cuoi). Ly do: RULER niah_multikey_1 @32k
-    100 -> 54 (KEEP 0.5) -> 40 (0.3) vi scorer chi thay doan mo dau, khong thay cau hoi o cuoi prompt.
-(2) REFILL (nap lai theo cau hoi, khong ghi de): moi message da cat duoc luu (don vi, so token, tap da giu) theo hash. Khi request co
-    message cuoi la user NGAN (cau hoi moi), cham cac don vi DA BI CAT cua cac message truoc bang BM25 voi cau hoi (CPU), lay top don vi
-    (+-REFILL_CTX lan can) toi REFILL_TOKENS token, chen 1 message user "trich doan khoi phuc" ngay TRUOC cau hoi. Ban cat cu giu nguyen
-    -> prefix cache cua vLLM khong vo; chi tra them prefill cho trich doan o luot co cau hoi. Ly do: qab KEEP 0.3: Q1 91 % nhung Q2/Q3 47/62 %
-    vi ban cat dong bang theo cau hoi dau. REFILL_TOKENS=0 -> tat (= hanh vi cu).
-Env moi: QUERY_SELF_TAIL (1500 ky tu; 0 = tat), REFILL_TOKENS (1536; 0 = tat), REFILL_ROLES (user), REFILL_CTX (1), REFILL_QUERY_CHARS (2000),
-         REFILL_MAX_QUERY_CHARS (8000: user message dai hon -> khong coi la cau hoi), REFILL_MIN_SCORE (0.0).
+    BACKEND=http://127.0.0.1:8001 PORT=8000 KEEP_RATIO=0.2 SCORER=attn python3 spec_prefill_proxy.py
+
+``GET /prune_stats`` returns the counters (requests, messages pruned, tokens in/kept, scorer time, cache
+hits, fallbacks). ``KEEP_RATIO=1`` makes the proxy a pass-through, which is the control condition.
+
+Scoring (SCORER)
+    attn   the shipped one: a small model (SCORER_MODEL, first ATTN_LAYERS layers only) scores each unit
+           of the message by the attention from a constructed "query" to the unit's tokens, SpecPrefill
+           style. The query is the first user message, the preceding assistant turn and up to three
+           following messages; when the message being cut is itself the last one, the query is its own
+           last QUERY_SELF_TAIL characters, because that is where the question usually sits. Without that
+           the scorer only ever sees the opening of a document: RULER niah_multikey_1 @32k went 100 -> 54
+           at KEEP 0.5 and -> 40 at 0.3 before this was fixed.
+    lm     surprisal from the same small model (LLMLingua style)
+    zlib   compression-ratio heuristic, no GPU
+    len    keep the longest units; none = disabled
+
+Units are lines or sentences (UNIT=line|sentence|auto). After the top units are kept, a BM25 **refill**
+pass restores anchor units that scored low but are lexically essential: when the last message of a request
+is a short user message (a new question), the units already cut from earlier messages are scored against
+it with BM25 and the best ones (plus REFILL_CTX neighbours, up to REFILL_TOKENS tokens) are inserted as a
+short "restored excerpt" message immediately before the question. The frozen cut itself is never rewritten,
+so the prefix cache survives; only the turn that asks a question pays for the extra prefill. This exists
+because the cut is frozen against the *first* question: internal QA at KEEP 0.3 answered 91 % of first
+questions but only 47 % / 62 % of the second and third.
+
+Environment
+    BACKEND, PORT, KEEP_RATIO, PRUNE_MIN_TOKENS, HEAD_TOKENS, TAIL_TOKENS, PRUNE_ROLES, UNIT, LOG
+    SCORER, SCORER_MODEL, TARGET_TOKENIZER
+    ATTN_LAYERS, ATTN_QTOK, ATTN_WINDOW, ATTN_BATCH, ATTN_POOL
+    QUERY_SELF_HEAD, QUERY_SELF_TAIL
+    REFILL_TOKENS (0 = off), REFILL_ROLES, REFILL_CTX, REFILL_QUERY_CHARS, REFILL_MAX_QUERY_CHARS,
+    REFILL_MAX_LINES, REFILL_ALPHA_MIN, REFILL_MIN_SCORE, REFILL_KEPT_RATIO, REFILL_CODE_PUNCT_MAX,
+    REFILL_MIN_WORDS, REFILL_BLOCK_MAX, REFILL_MAX_ANCHORS
+    SC_*  (scorer speed, all lossless - see below)
+
+Scorer speed switches. Each one is verified to leave the cut byte-identical; the regression suite is
+17 recorded cases compared byte by byte. Together they took the scorer from 255 ms to about 31 ms per cut
+message under load, which matters because that time sits directly on top of a 100 ms TTFT scoring floor.
+
+    SC_ASYNC   queue every GPU kernel first, count the 27B tokens on the CPU while the GPU runs, sync once
+    SC_SPEC    queue the GPU work before the exact 27B token count is known, when the 0.5B count already
+               exceeds SC_SPEC x PRUNE_MIN_TOKENS (the result is dropped if the message turns out short)
+    SC_TRIM    skip the forward of the last scored layer and the final norm - only the hidden state going
+               *into* that layer is needed, which is the previous layer's output, bit for bit
+    SC_NOPACK  skip the packed-sequence check of transformers (find_packed_sequence_indices calls .max(),
+               a GPU sync on every forward, and always returns None for one sequence per row)
+    SC_THREADS tokenize with the 27B tokenizer in two threads with two instances, next to the GPU work
+    SC_SCALE_TOK       estimate per-unit 27B token counts from the 0.5B ones instead of tokenizing each unit
+    SC_TERMS_ON_DEMAND compute BM25 terms only when a refill actually happens (about 1 request in 500)
+    SC_LAZY_TERMS      compute them in a background thread after the response has been returned
+    SC_GC              gc.freeze() after warm-up and a high gen-2 threshold
+    SC_GRAPH   run the forward and the attention scoring inside a fixed-shape CUDA graph. Every message has
+               a different (window, query) shape, so cuDNN SDPA rebuilt its plan and cuBLASLt re-picked a
+               kernel on every call - about 40 ms per forward (17 ms for a repeated shape versus 55-70 ms
+               for a new one). Rows are the window plus the query padded to ATTN_WINDOW + ATTN_QTOK; the
+               attention is causal, so the padding cannot affect a real row. One graph per batch size
+               1..ATTN_BATCH, captured once at start-up (about 1 s, 1.7 GB in a shared pool). The scores
+               match the eager path to about 1e-6 for the same batch. This requires patching
+               transformers' ``is_tracing``: it treats stream capture as tracing, builds a 4-D mask, and
+               that path is 3.4x slower in cuDNN and rejected by flash attention. A capture or replay
+               error falls back to eager automatically (counter ``v5_graph_fallback``).
+    SC_GRAPH_HCHUNK  head groups per logits chunk, to bound the temporary memory
+    SC_GRAPH_TAIL    bucket sizes for the final (short) window, so it does not pad to the full ATTN_WINDOW;
+                     empty = off, which is what was benchmarked
+    SC_SDPA    force an SDPA backend (cudnn|flash|"")
 """
-# === prune_proxy5.py (duc-lab-10-9, 2026-09-09) = prune_proxy4p (v4 + timer p_*) + SC_GRAPH: forward + cham attention trong CUDA graph hinh co dinh ===
-# Vi sao: timer cho thay p_launch 55-95 ms/message idle du GPU chi ~20-35 ms: MOI message co (wl cuoi, Qn) khac -> hinh [B,S] moi -> cuDNN SDPA
-#   xay plan + cuBLASLt chon kernel lai (~40 ms/forward, do bang scorer_micro.py --vary: launch 17 ms hinh cu vs 55-70 ms hinh moi).
-# Cach: hang = cua so (wl) + cau hoi (Qn) + pad toi S = ATTN_WINDOW + ATTN_QTOK; causal -> pad KHONG anh huong hang that; 1 graph moi B=1..ATTN_BATCH
-#   (pool chung, capture 1 lan luc khoi dong ~1 s, ~1.7 GB). Chi so hang cau hoi (qidx), mask cot pad (kmask=-inf), trong so hang (qw=1/Qn), wl la
-#   TENSOR dau vao -> replay khong phu thuoc wl/Qn. Diem giong eager (khac ~1e-6 khi cung batch; jaccard top-20% 0.99 khi batch khac vi bf16).
-#   Bat buoc: patch transformers.masking_utils.is_tracing (HF coi stream capture la tracing -> tao mask 4D -> cuDNN kernel cham 3.4x, flash bi tu choi).
-#   SC_GRAPH=0 -> duong eager v4p. Loi capture/replay -> tu roi ve eager (v5_graph_fallback).
-# === prune_proxy3.py (duc-lab-9-9-ttft/scorer, 2026-09-09) = prune_proxy2.py v2.3 + tang toc scorer attention, KHONG doi ket qua cat ===
-# (1) SC_ASYNC: xep het kernel GPU (forward + cham attention moi cua so) truoc, dem token 27B (CPU, ~46 ms/24k token) TRONG LUC GPU chay, sync 1 lan.
-#     SC_SPEC>0: neu so token 0.5B cua message >= SC_SPEC x PRUNE_MIN_TOKENS thi xep GPU truoc ca khi chua biet n_total (27B); n_total < MIN -> bo ket qua GPU.
-# (2) SC_TRIM: khong chay forward tang max(ATTN_LAYERS) va norm cuoi (chi can hidden VAO tang do = output tang truoc; y het bit).
-# (3) SC_LAZY_TERMS: term/df BM25 cho refill (chi dung khi co cau hoi that, ~1/500 request) tinh trong thread nen sau khi tra ket qua.
-# (4) H2D tu bo nho pinned non_blocking; max theo don vi khong doi. Test: scorer/test_proxy3.py (v2 vs v3 trung tung byte).
+
 import asyncio
 import hashlib
 import json

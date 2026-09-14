@@ -1,38 +1,22 @@
 #!/usr/bin/env python3
-"""Round 3 - tinh ERS tu profile_export.jsonl cua aiperf, BA THANG cung mot lan do.
+"""Score an aiperf profile_export.jsonl with the Effective Request Score, on four scales at once.
 
-    ERS = mean_i( w*s_ttft + (1-w)*s_tpot )
+    ERS = mean_i ( w * s_ttft + (1 - w) * s_tpot )
     s   = clamp((C - x) / (C - F), 0, 1) ** gamma
 
-BTC vong 3 CHUA cong bo floor TTFT/TPOT, chi noi "san se cuc thap de cac doi co
-nhieu room toi uu ca decode lan prefill". Nen o day cham song song ba thang:
+  btc       TTFT F=100 ms C=2000 ms | TPOT F=1 ms C=50 ms     <-- the official scale (gamma 2, w 0.5)
+            A request above 2000 ms TTFT or 50 ms TPOT scores zero on that component; one below the
+            floor is clamped at 1.0 and cannot be improved further.
+  simulate  F=0/0, C=6000/100. The lowest floor the formula allows, so s = (1 - x/C)^2 and no request
+            ever reaches 1.0: every improvement at any latency shows up in the score. Useful for
+            comparing two configurations whose requests are mostly already clamped on the official
+            scale, and for reading numbers measured before the official scale was published.
+  official  F=200/8, C=6000/100  - the round-2 scale, kept to compare against older runs.
+  strict    F=20/1, C=6000/100   - an intermediate scale.
 
-  btc       F_ttft=100ms  C_ttft=2000ms  F_tpot=1ms   C_tpot=50ms    <-- THANG CHINH
-            BTC cong bo 2026-09-08 (gamma=2.0, w=0.5). Tran 2000ms/50ms CHAT HON
-            nhieu so thang gia lap cu: request TTFT > 2s hoac TPOT > 50ms = 0 diem.
-            San 100ms/1ms nghia la request nhanh hon nguong do KEP 1.0 (het room).
+Only the floors differ, so "dead request" (s = 0) means the same thing on all four.
 
-  simulate  F_ttft=0ms    C_ttft=6000ms  F_tpot=0ms   C_tpot=100ms   (thang gia lap cu)
-            SAN THAP NHAT CO THE. F=0 la bien duoi tuyet doi cua cong thuc
-            (F phai < C, va do tre khong the am). Voi F=0 thi
-
-                s = (1 - x/C)^2
-
-            va KHONG request nao cham duoc 1.0 -> khong co diem mu. Moi cai
-            thien o bat ky dai nao, prefill hay decode, deu hien ra trong diem.
-            Day la thang bam sat nhat mo ta "san cuc thap" cua BTC.
-
-  official  F_ttft=200ms  C_ttft=6000ms  F_tpot=8ms   C_tpot=100ms
-            Thang cua vong 2 - giu lai de so nguoc voi so cu.
-
-  strict    F_ttft=20ms   C_ttft=6000ms  F_tpot=1ms   C_tpot=100ms
-            Thang trung gian cua baseline round 3.
-
-Chi ha FLOOR, giu nguyen CEILING, nen dinh nghia "request hong" (s=0) khong doi
-o ca ba thang: TTFT > 6000ms hoac TPOT > 100ms deu duoc 0 diem.
-
-LUU Y: ERS la TRUNG BINH tren tung request, KHONG phai percentile. Percentile
-chi de chan doan va tie-break.
+NOTE: ERS is a MEAN over requests, not a percentile. Percentiles are for diagnosis and tie-breaks only.
 """
 from __future__ import annotations
 
