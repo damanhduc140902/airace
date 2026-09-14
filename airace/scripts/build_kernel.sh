@@ -15,7 +15,7 @@ JOBS="${JOBS:-$(nproc)}"
 IMG="${BUILDER_IMG:-airace-fa-builder:0.28.0}"
 VARIANT="${VARIANT:-d9}"
 
-[ -f "$SRC/CMakeLists.txt" ] || { echo "ERROR: $SRC is empty (git submodule update --init --recursive)"; exit 1; }
+[ -f "$SRC/CMakeLists.txt" ] || { echo "ERROR: $SRC is missing. It is vendored in this repo, so a partial checkout is the usual cause."; exit 1; }
 [ -d "$SRC/csrc/cutlass/include" ] || { echo "ERROR: CUTLASS submodule missing (git submodule update --init --recursive)"; exit 1; }
 
 FLAGS="-DFLASHATTENTION_DISABLE_HDIM64 -DFLASHATTENTION_DISABLE_HDIM96 -DFLASHATTENTION_DISABLE_HDIM128 -DFLASHATTENTION_DISABLE_HDIM192 -DFLASHATTENTION_DISABLE_FP16"
@@ -45,7 +45,9 @@ TORCH_CUDA_ARCH_LIST=9.0a cmake -S third_party/vllm-flash-attn -B third_party/bu
   -DCMAKE_CUDA_FLAGS='$FLAGS' -DCMAKE_CXX_FLAGS='$FLAGS' > third_party/build/cfg-$VARIANT.log 2>&1
 nice -n 10 cmake --build third_party/build/$VARIANT --target _vllm_fa3_C -j $JOBS 2>&1 | grep -vE '^\[[0-9]+/[0-9]+\] Building'
 SO=\$(find third_party/build/$VARIANT -name '_vllm_fa3_C*.so' | head -1)
-cp -f \"\$SO\" third_party/prebuilt/_vllm_fa3_C.$VARIANT.so
+# --remove-destination: the destination may be a symlink to a kernel kept elsewhere, and a plain cp
+# would follow it and overwrite that file instead of replacing the link.
+cp --remove-destination \"\$SO\" third_party/prebuilt/_vllm_fa3_C.$VARIANT.so
 ls -la third_party/prebuilt/_vllm_fa3_C.$VARIANT.so
 md5sum third_party/prebuilt/_vllm_fa3_C.$VARIANT.so
 " || { echo "ERROR: build failed, see third_party/build/cfg-$VARIANT.log"; exit 1; }
