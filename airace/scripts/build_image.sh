@@ -6,27 +6,55 @@
 #   FULL=1 bash airace/scripts/build_image.sh      # from source (1-2 hours): also builds every CUDA
 #                                                 # extension, including the FA3 kernel of third_party/
 #
-# The overlay is what we benchmark: the C++/CUDA extensions of the official image are untouched, so the
-# only compiled artifact we supply is the FA3 kernel (mounted by serve.sh, built by build_kernel.sh).
+# The overlay is the fast path: the C++/CUDA extensions of the official image are untouched, so the only
+# compiled artifact we supply is the FA3 kernel, which serve.sh mounts (build_kernel.sh builds it).
+# The full build needs no mount - the kernel is compiled into the image.
+#
+# Either way the image is verified before this script returns: our Python package must import, and the
+# FA3 extension must export the D9 column-major-V entry point. A build that produced a stock kernel is
+# reported as such rather than silently serving 2.5x slower attention.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 IMG="${IMG:-airace:0.28.0}"
 BASE="${BASE:-vllm/vllm-openai:v0.28.0}"
 
+# Text of the D9 runtime guard in third_party/vllm-flash-attn/hopper/flash_api.cpp, which exists only in
+# our fork. Do not use the Vcolmajor symbol names for this: upstream FA3 already carries those (it
+# supports a column-major V for non-paged attention), so they match the stock kernel too. The parenthetical
+# is stable across edits to the surrounding message, which the whole message is not.
+D9_MARKER="page_size % kBlockN == 0"
+
 if [ "${FULL:-0}" = 1 ]; then
   echo "== full source build -> $IMG (this takes 1-2 hours)"
-  exec docker build -f docker/Dockerfile --target vllm-openai \
+  docker build -f docker/Dockerfile --target vllm-openai \
     --build-arg max_jobs="${MAX_JOBS:-12}" --build-arg nvcc_threads="${NVCC_THREADS:-4}" \
-    --build-arg torch_cuda_arch_list="9.0a" -t "$IMG" .
+    --build-arg torch_cuda_arch_list="9.0a" -t "$IMG" . || { echo "!! source build failed"; exit 1; }
+else
+  docker image inspect "$BASE" >/dev/null 2>&1 || docker pull "$BASE"
+  echo "== overlay build $BASE -> $IMG"
+  docker build -f docker/Dockerfile.airace --build-arg BASE="$BASE" -t "$IMG" . \
+    || { echo "!! overlay build failed"; exit 1; }
 fi
 
-docker image inspect "$BASE" >/dev/null 2>&1 || docker pull "$BASE"
-echo "== overlay build $BASE -> $IMG"
-docker build -f docker/Dockerfile.airace --build-arg BASE="$BASE" -t "$IMG" .
-echo "== done: $IMG"
+echo "== built: $IMG. verifying"
 docker run --rm --entrypoint python3 "$IMG" -c "
 import vllm, vllm.airace as A
-print('vllm', vllm.__version__, '| airace switches: fastquant', A.FASTQUANT, 'humming', A.HUMMING,
+print('   vllm', vllm.__version__, '| switches: fastquant', A.FASTQUANT, 'humming', A.HUMMING,
       'gdncg', A.GDNCG, 'ptail', A.PTAIL, 'd9', A.FA_D9, 'k2', A.K2)
-" 2>&1 | tail -2
+" || { echo "!! the image does not import vllm.airace"; exit 1; }
+
+# Is the attention kernel inside the image ours, or the stock one from the base image?
+docker run --rm --entrypoint bash "$IMG" -c "
+so=\$(ls /usr/local/lib/python3.12/dist-packages/vllm/vllm_flash_attn/_vllm_fa3_C*.so 2>/dev/null | head -1)
+[ -n \"\$so\" ] || { echo '   no FA3 extension in the image'; exit 3; }
+if strings -a \"\$so\" | grep -qF '$D9_MARKER'; then echo \"   FA3 kernel: D9 (ours), \$(basename \$so)\"; exit 0
+else echo \"   FA3 kernel: stock upstream, \$(basename \$so)\"; exit 4; fi
+"
+case $? in
+  0) echo "== done: $IMG is ready. serve it with  bash airace/scripts/serve.sh" ;;
+  4) echo "== done: $IMG works, but its attention kernel is the stock one."
+     echo "   Build ours with  bash airace/scripts/build_kernel.sh  (serve.sh then mounts it via FA_SO),"
+     echo "   or rebuild with  FULL=1 bash airace/scripts/build_image.sh  to compile it in." ;;
+  *) echo "!! could not inspect the FA3 extension in $IMG"; exit 1 ;;
+esac
