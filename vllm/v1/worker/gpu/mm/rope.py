@@ -3,6 +3,8 @@
 from typing import cast
 
 import torch
+
+from vllm.airace import FASTADD as _AIRACE_FASTADD
 import torch.nn as nn
 
 from vllm.config import ModelConfig
@@ -66,6 +68,16 @@ class RopeState:
         prefill_token_ids: list[int],
         mm_features: list,
     ) -> None:
+        if _AIRACE_FASTADD and not mm_features and self.has_delta:
+            # [airace] text-only prompt: positions = arange(L) on every dim, delta 0 -> written on the GPU
+            # directly instead of Python lists (.tolist() x3 + torch.tensor(list), ~12 ms for a 90k prompt).
+            L = len(prefill_token_ids)
+            base = self.num_dims * req_idx
+            dst = self.prefill_positions.gpu[base: base + self.num_dims, :L]
+            pos = torch.arange(L, dtype=dst.dtype, device=dst.device)
+            dst.copy_(pos.unsqueeze(0).expand(self.num_dims, L))
+            self.prefill_delta.np[req_idx] = 0
+            return
         if self.has_delta:
             mrope_model = cast(SupportsMRoPE, model)
             prefill_positions, delta = mrope_model.get_mrope_input_positions(

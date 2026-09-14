@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from typing import Literal, overload
 
 from vllm.distributed.kv_events import BlockStored, KVCacheEvent
+from vllm.airace import PTAIL as _AIRACE_PTAIL
+from vllm.airace import ptail
 from vllm.logger import init_logger
 from vllm.utils.math_utils import cdiv
 from vllm.v1.core.kv_cache_coordinator import (
@@ -295,6 +297,10 @@ class KVCacheManager:
         )
 
         blocks = self.create_kv_cache_blocks(computed_blocks)
+        if _AIRACE_PTAIL:  # [airace] ptail consumer: extend the block-aligned hit to the checkpoint T
+            hit = ptail.probe_computed_blocks(self, request, blocks, num_new_computed_tokens)
+            if hit is not None:
+                return hit[0], hit[1], shared_prefix_boundary
         return blocks, num_new_computed_tokens, shared_prefix_boundary
 
     def get_computed_blocks_for_connector(
@@ -344,7 +350,15 @@ class KVCacheManager:
         # Per-group lookups do not detect an uncached shared prefix (boundary 0).
         return blocks, num_local, 0, min(per_group_hits) < num_local
 
-    def allocate_slots(
+    def allocate_slots(self, request: Request, num_new_tokens: int, *args, **kwargs) -> KVCacheBlocks | None:
+        res = self._allocate_slots_impl(request, num_new_tokens, *args, **kwargs)
+        if res is not None and _AIRACE_PTAIL:  # [airace] ptail producer: last prompt chunk -> checkpoint
+            nnc = args[0] if len(args) > 0 else kwargs.get("num_new_computed_tokens", 0)
+            next_ = args[3] if len(args) > 3 else kwargs.get("num_external_computed_tokens", 0)
+            ptail.register_after_allocate(self, request, num_new_tokens, nnc, next_)
+        return res
+
+    def _allocate_slots_impl(
         self,
         request: Request,
         num_new_tokens: int,

@@ -28,6 +28,7 @@ from vllm.distributed import (
     stateless_destroy_torch_distributed_process_group,
 )
 from vllm.envs import enable_envs_cache
+from vllm.airace import EMIT as _AIRACE_EMIT
 from vllm.logger import init_logger
 from vllm.logging_utils.dump_input import dump_engine_exception
 from vllm.lora.request import LoRARequest
@@ -213,6 +214,7 @@ class EngineCore:
         if self.batch_queue_size > 1:
             logger.debug("Batch queue is enabled with size %d", self.batch_queue_size)
             self.batch_queue = deque(maxlen=self.batch_queue_size)
+        self._airace_emit_first = 0  # [airace]
 
         self.is_ec_consumer = (
             vllm_config.ec_transfer_config is None
@@ -648,7 +650,14 @@ class EngineCore:
 
         model_executed = False
         deferred_scheduler_output = None
-        if self.scheduler.has_requests():
+        # [airace] emit-first: when the oldest queued step completed a request's prompt, wait for it and
+        # release its first token before scheduling the next step (otherwise the token waits one more step).
+        emit_first = _AIRACE_EMIT and bool(batch_queue) and getattr(batch_queue[-1][1], "airace_emit_first", False)
+        if emit_first:
+            self._airace_emit_first += 1
+            if self._airace_emit_first % 1000 == 0:
+                logger.info("[airace] emit_first=%d", self._airace_emit_first)
+        if not emit_first and self.scheduler.has_requests():
             scheduler_output = self.scheduler.schedule(self._should_throttle_prefills())
             with self.log_error_detail(scheduler_output):
                 exec_future = self.model_executor.execute_model(
@@ -735,7 +744,7 @@ class EngineCore:
             future = self.model_executor.sample_tokens(grammar_output, non_block=True)
             batch_queue.appendleft((future, deferred_scheduler_output, exec_future))
 
-        return engine_core_outputs, model_executed
+        return engine_core_outputs, (model_executed or emit_first)
 
     def _process_aborts_queue(self):
         if not self.aborts_queue.empty():

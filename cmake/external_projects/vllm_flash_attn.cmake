@@ -29,6 +29,14 @@ if (DEFINED ENV{VLLM_FLASH_ATTN_SRC_DIR})
   set(VLLM_FLASH_ATTN_SRC_DIR $ENV{VLLM_FLASH_ATTN_SRC_DIR})
 endif()
 
+# [airace] Default to the vendored fork: the FA3 fp8 head_dim-256 kernel with the D9 column-major V
+# path and the repaired V_colmajor dispatch (third_party/vllm-flash-attn, see AIRACE_d9.diff).
+# Set VLLM_FLASH_ATTN_SRC_DIR or delete the directory to build upstream flash-attention instead.
+if(NOT VLLM_FLASH_ATTN_SRC_DIR AND EXISTS "${CMAKE_SOURCE_DIR}/third_party/vllm-flash-attn/CMakeLists.txt")
+  set(VLLM_FLASH_ATTN_SRC_DIR "${CMAKE_SOURCE_DIR}/third_party/vllm-flash-attn")
+  message(STATUS "[airace] vllm-flash-attn from the vendored source ${VLLM_FLASH_ATTN_SRC_DIR}")
+endif()
+
 if(VLLM_FLASH_ATTN_SRC_DIR)
   FetchContent_Declare(
           vllm-flash-attn SOURCE_DIR

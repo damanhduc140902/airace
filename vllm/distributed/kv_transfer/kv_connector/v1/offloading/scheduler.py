@@ -26,6 +26,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.offloading.metrics import (
     _ConnectorMetricName,
     _TransferMetricName,
 )
+from vllm.airace import OFFLOAD_FIX as _AIRACE_OFFLOAD_FIX
 from vllm.logger import init_logger
 from vllm.utils.math_utils import cdiv, round_down
 from vllm.v1.core.kv_cache_manager import KVCacheBlocks
@@ -178,7 +179,22 @@ class SchedulerOffloadConfig(NamedTuple):
     supports_partial_tail: bool
 
     @classmethod
-    def from_spec(
+    def from_spec(cls, spec, vllm_config, kv_cache_config) -> "SchedulerOffloadConfig":
+        cfg = cls._from_spec_impl(spec, vllm_config, kv_cache_config)
+        if _AIRACE_OFFLOAD_FIX:
+            # [airace] DFlash is an eagle-family drafter, so every KV group was flagged is_eagle_group: the store
+            # dropped the last full chunk of every group and the Mamba groups (window = 1 chunk, state only at the
+            # chunk end) never had the required 2 consecutive chunks -> 0 offload hits. The drafter's KV of full
+            # prompt blocks is stable after prefill (same assumption as nodrop), so clear the flag.
+            n_eagle = sum(1 for g in cfg.kv_group_configs if g.is_eagle_group)
+            if n_eagle:
+                groups = tuple(g._replace(is_eagle_group=False) for g in cfg.kv_group_configs)
+                cfg = cfg._replace(kv_group_configs=groups)
+                logger.info("[airace] offload: cleared is_eagle_group on %d/%d KV groups", n_eagle, len(groups))
+        return cfg
+
+    @classmethod
+    def _from_spec_impl(
         cls,
         spec: OffloadingSpec,
         vllm_config: VllmConfig,

@@ -54,6 +54,8 @@ from vllm.config import (
 )
 from vllm.config.cache import CacheDType
 from vllm.distributed.parallel_state import get_dcp_group
+from vllm.airace import FA_D9 as _AIRACE_FA_D9
+from vllm.airace import d9_kvcache
 from vllm.logger import init_logger
 from vllm.platforms.interface import DeviceCapability
 from vllm.utils.math_utils import cdiv, round_up
@@ -72,6 +74,9 @@ from vllm.v1.worker.cp_utils import (
 )
 
 logger = init_logger(__name__)
+
+if _AIRACE_FA_D9:  # [airace] keep our column-major V out of maybe_contiguous (see vllm/airace/d9_kvcache.py)
+    d9_kvcache.patch_flash_attn_interface()
 
 
 class FlashAttentionBackend(AttentionBackend):
@@ -979,7 +984,11 @@ class FlashAttentionImpl(AttentionImpl):
             )
 
         # (B, H, N, 2*D) -> ((B, N, H, D), (B, N, H, D))
-        key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
+        if _AIRACE_FA_D9 and d9_kvcache.d9_use(self):
+            # [airace] D9: V stored transposed + pre-permuted -> FA3 V_colmajor path (no producer transpose)
+            key_cache, value_cache = d9_kvcache.d9_views(kv_cache, self.head_size)
+        else:
+            key_cache, value_cache = kv_cache.transpose(1, 2).split(self.head_size, dim=-1)
         # Fix degenerate strides on size-1 dims (e.g. num_kv_heads=1 with TP).
         # FA3/4 on H100+ uses TMA, which requires ≥16-byte stride alignment.
         # See vllm.utils.torch_utils.canonicalize_singleton_dim_strides.
@@ -1200,6 +1209,10 @@ class FlashAttentionImpl(AttentionImpl):
         # and value[:num_actual_tokens] because the reshape_and_cache_flash
         # op uses the slot_mapping's shape to determine the number of
         # actual tokens.
+        if _AIRACE_FA_D9 and d9_kvcache.d9_use(self):
+            # [airace] D9 layout writer (Triton), see vllm/airace/d9_kvcache.py
+            d9_kvcache.d9_write(key, value, kv_cache, slot_mapping, self.kv_cache_dtype, layer._k_scale, layer._v_scale)
+            return
         reshape_and_cache_flash(
             key,
             value,

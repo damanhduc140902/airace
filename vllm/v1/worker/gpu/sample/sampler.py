@@ -4,6 +4,8 @@
 import numpy as np
 import torch
 
+from vllm.airace.asd import ASD
+
 import vllm.envs as envs
 from vllm.config.model import PROCESSED_LOGPROBS_MODES, LogprobsMode
 from vllm.config.reasoning import ReasoningConfig
@@ -69,6 +71,7 @@ class Sampler:
         self.bad_words_state.add_request(req_idx, sampling_params)
         self.logprob_token_ids_state.add_request(req_idx, sampling_params)
         self.thinking_budget_state.add_request(req_idx, sampling_params)
+        ASD.on_add_request(req_idx)  # [airace] reset the ASD regret ledger of the (re)used slot
 
         states = self.sampling_states
         temperature = states.temperature.np[req_idx]

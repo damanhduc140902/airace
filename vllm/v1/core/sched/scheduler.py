@@ -24,6 +24,11 @@ from vllm.distributed.kv_transfer.kv_connector.v1 import (
 )
 from vllm.distributed.kv_transfer.kv_connector.v1.base import KVConnectorMetadata
 from vllm.distributed.kv_transfer.kv_connector.v1.metrics import KVConnectorStats
+from vllm.airace import EMIT as _AIRACE_EMIT
+from vllm.airace import GDNCG as _AIRACE_GDNCG
+from vllm.airace import NODROP as _AIRACE_NODROP
+from vllm.airace import PTAIL as _AIRACE_PTAIL
+from vllm.airace import gdn_cudagraph, ptail
 from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe.routed_experts_capturer import (
     RoutedExpertsManager,
@@ -168,6 +173,8 @@ class Scheduler(SchedulerInterface):
                 config=self.vllm_config, role=ECConnectorRole.SCHEDULER
             )
 
+        if _AIRACE_GDNCG:  # [airace] withdraw the last KV block as scratch slot for the GDN CUDA graphs
+            gdn_cudagraph.reserve_scratch_block(vllm_config, kv_cache_config)
         num_gpu_blocks = self.cache_config.num_gpu_blocks
         assert num_gpu_blocks is not None and num_gpu_blocks > 0
 
@@ -270,6 +277,12 @@ class Scheduler(SchedulerInterface):
                     else 1
                 )
 
+        if _AIRACE_NODROP and self.use_eagle:
+            # [airace] nodrop: do not drop the last prefix-cache block for the DFlash drafter. The drafter's KV of
+            # full prompt blocks is stable after prefill, so the block can be reused like any other one.
+            self.use_eagle = False
+        self._airace_track: dict[str, list[int]] = {}
+
         # Create the KV cache manager.
         if hash_block_size is None:
             hash_block_size = block_size
@@ -290,6 +303,8 @@ class Scheduler(SchedulerInterface):
             metrics_collector=self.kv_metrics_collector,
             watermark=self.scheduler_config.watermark,
         )
+        if _AIRACE_GDNCG:  # [airace] confirm the scratch block stayed out of the pool
+            gdn_cudagraph.confirm_scratch(self.kv_cache_manager.block_pool)
         # Bind GPU block pool to the KV connector. This must happen after
         # kv_cache_manager is constructed so block_pool is available.
         if self.connector is not None:
@@ -472,6 +487,27 @@ class Scheduler(SchedulerInterface):
         if 0 < remaining < self.num_prefill_lookahead:
             num_new_tokens -= self.num_prefill_lookahead - remaining
         return max(num_new_tokens, 0)
+
+    def _airace_prompt_done(self, so: SchedulerOutput) -> bool:
+        """[airace] True when a request completes its prompt in this step (emit-first, see EngineCore)."""
+        tr = self._airace_track
+        flag = False
+        for nr in so.scheduled_new_reqs or ():
+            pt = getattr(nr, "prompt_token_ids", None)
+            if pt is None:
+                continue
+            tr[nr.req_id] = [len(pt), int(getattr(nr, "num_computed_tokens", 0) or 0)]
+        for rid, k in (so.num_scheduled_tokens or {}).items():
+            r = tr.get(rid)
+            if r is None or not k:
+                continue
+            r[1] += k
+            if r[1] >= r[0]:
+                flag = True
+                tr.pop(rid, None)
+        for rid in so.finished_req_ids or ():
+            tr.pop(rid, None)
+        return flag
 
     def schedule(self, throttle_prefills: bool = False) -> SchedulerOutput:
         self.current_step += 1
@@ -1289,6 +1325,10 @@ class Scheduler(SchedulerInterface):
             num_spec_tokens_to_schedule=num_spec_tokens_to_schedule,
             ec_manager_metadata=self.encoder_cache_manager.get_manager_metadata(),
         )
+        if _AIRACE_EMIT:
+            scheduler_output.airace_emit_first = self._airace_prompt_done(scheduler_output)
+        if _AIRACE_PTAIL:
+            ptail.after_schedule(self, scheduler_output)
 
         # NOTE(Kuntai): this function is designed for multiple purposes:
         # 1. Plan the KV cache store

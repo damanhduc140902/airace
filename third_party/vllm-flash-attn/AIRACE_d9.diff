@@ -1,0 +1,326 @@
+diff -ru fa-f3e1/hopper/flash_api.cpp /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/flash_api.cpp
+--- fa-f3e1/hopper/flash_api.cpp	2026-09-14 10:24:12.000000000 +0000
++++ /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/flash_api.cpp	2026-09-03 13:16:23.000000000 +0000
+@@ -470,7 +470,7 @@
+     int const kBlockN = std::get<1>(kBlockMN_kernel_args_sm90);
+     // Heuristic: when seqlen_q <= kBlockM, we're not compute bound, and somehow using TMA is slower,
+     // at least for MLA.
+-    return params.page_size % kBlockN == 0 && params.seqlen_q * (params.h / params.h_k) > kBlockM;
++    return params.page_size % kBlockN == 0 && (params.v_dim_stride != 1 || params.seqlen_q * (params.h / params.h_k) > kBlockM);  // D9: colmajor luon TMA
+ }
+ 
+ inline bool get_pack_gqa(Flash_fwd_params const& params) {
+@@ -528,7 +528,7 @@
+     // printf("num_n_blocks, num_m_blocks = %d, %d.\n", num_n_blocks, num_m_blocks);
+     // printf("total m blocks = %d.\n", total_mblocks);
+     // printf("seqlen_k = %d, size_one_kv_head = %d.\n", params.seqlen_k, size_one_kv_head);
+-    return num_splits_heuristic(total_mblocks, params.num_sm, num_n_blocks, num_m_blocks, size_one_kv_head, params.is_causal || params.is_local, 128);
++    return num_splits_heuristic(total_mblocks, params.num_sm, num_n_blocks, num_m_blocks, size_one_kv_head, params.is_causal || params.is_local, 128, params.num_splits_dynamic_ptr != nullptr /*dynamic_split*/);
+     #endif
+ }
+ 
+@@ -792,7 +792,7 @@
+ 
+     STD_TORCH_CHECK(q.stride(-1) == 1, "Input tensor must have contiguous last dimension");
+     STD_TORCH_CHECK(k.stride(-1) == 1, "Input tensor must have contiguous last dimension");
+-    STD_TORCH_CHECK(v.stride(-1) == 1, "Input tensor must have contiguous last dimension");
++    STD_TORCH_CHECK(v.stride(-1) == 1 || v.stride(-3) == 1, "Input tensor V must have contiguous last dimension or contiguous seqlen dimension");  // D9: cho phep V colmajor
+ 
+     Tensor page_table;
+     const bool paged_KV = page_table_.has_value();
+@@ -1056,6 +1056,7 @@
+     params.num_splits_dynamic_ptr = !use_prepare_varlen ? nullptr : reinterpret_cast<int*>(1);
+ 
+     params.pagedkv_tma = get_pagedkv_tma(params);
++    STD_TORCH_CHECK(params.v_dim_stride == 1 || !params.page_table || params.pagedkv_tma, "D9: V colmajor voi paged KV can duong TMA (page_size % kBlockN == 0)");
+     params.num_splits = num_splits <= 0 ? get_num_splits(params) : num_splits;
+     // printf("Num splits = %d.\n", params.num_splits);
+     params.pack_gqa = pack_gqa_.has_value() ? pack_gqa_.value() : get_pack_gqa(params);
+@@ -1415,7 +1416,7 @@
+ 
+     STD_TORCH_CHECK(q.stride(-1) == 1, "Input tensor must have contiguous last dimension");
+     STD_TORCH_CHECK(k.stride(-1) == 1, "Input tensor must have contiguous last dimension");
+-    STD_TORCH_CHECK(v.stride(-1) == 1, "Input tensor must have contiguous last dimension");
++    STD_TORCH_CHECK(v.stride(-1) == 1 || v.stride(-3) == 1, "Input tensor V must have contiguous last dimension or contiguous seqlen dimension");  // D9: cho phep V colmajor
+     STD_TORCH_CHECK(out.stride(-1) == 1, "out tensor must have contiguous last dimension");
+     STD_TORCH_CHECK(dout.stride(-1) == 1, "dout tensor must have contiguous last dimension");
+ 
+diff -ru fa-f3e1/hopper/flash_fwd_launch_template.h /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/flash_fwd_launch_template.h
+--- fa-f3e1/hopper/flash_fwd_launch_template.h	2026-09-14 10:24:12.000000000 +0000
++++ /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/flash_fwd_launch_template.h	2026-09-03 13:16:23.000000000 +0000
+@@ -33,7 +33,7 @@
+     static_assert(!(AppendKV && V_colmajor), "AppendKV and V_colmajor cannot be enabled at the same time");
+     static_assert(!(AppendKV && !Varlen), "AppendKV requires Varlen");
+     static constexpr bool Is_FP8 = cute::is_same_v<Element, cutlass::float_e4m3_t> || cute::is_same_v<Element, cutlass::float_e5m2_t>;
+-    static constexpr bool FP8_TransposeV = Is_FP8 && !V_colmajor;
++    static constexpr bool FP8_TransposeV = Is_FP8;  // D9: epilogue un-permute cot O cho ca colmajor (gmem da hoan vi)
+     using ArchTag = std::conditional_t<Arch >= 90, cutlass::arch::Sm90, cutlass::arch::Sm80>;
+     using ElementS = cutlass::bfloat16_t;
+ 
+@@ -212,11 +212,11 @@
+     using T_out = std::conditional_t<!Is_FP8, T, cutlass::bfloat16_t>;
+     CAUSAL_LOCAL_SWITCH(params.is_causal, params.is_local, Is_causal, Is_local, [&] {
+         VCOLMAJOR_SWITCH(params.v_dim_stride != 1, V_colmajor_, [&] {
+-            static constexpr bool V_colmajor = V_colmajor_ && sizeof(T) == 1;
++            static constexpr bool V_colmajor = V_colmajor_ && sizeof(T) == 1 && !PagedKVNonTMA;  // D9: colmajor chi qua TMA (static_assert mainloop)
+             VARLEN_SWITCH(params.cu_seqlens_q || params.cu_seqlens_k || params.seqused_q || params.seqused_k || params.leftpad_k, Varlen, [&] {
+                 BOOL_SWITCH(use_one_mma_wg(params), Use_one_mma_wg_, [&] {
+                     // Avoid over compiliation by making sure this only get set if it is actually used, i.e. we currently only support one mma wg for 64/128 head dim and hopper
+-                    static constexpr bool Use_one_mma_wg = Use_one_mma_wg_ && Arch >= 90 && (kHeadDim == 128 || kHeadDim == 64) && (kHeadDimV == kHeadDim) && !Is_local;
++                    static constexpr bool Use_one_mma_wg = Use_one_mma_wg_ && Arch >= 90 && (kHeadDim == 128 || kHeadDim == 64 || (kHeadDim == 256 && sizeof(T) == 1)) && (kHeadDimV == kHeadDim) && !Is_local;
+                     // Only needed here to decide if we should use cluster
+                     static constexpr int kBlockM = Arch >= 90 ? std::get<0>(tile_size_fwd_sm90(kHeadDim, kHeadDimV, Is_causal, Is_local, sizeof(T) /*element_size*/, V_colmajor, PagedKVNonTMA, Has_softcap, Use_one_mma_wg)) : 128;
+                     static constexpr bool Enable_cluster = Arch == 90 && (sizeof(T) == 2 ? (kHeadDim >= 128) : (kHeadDim == 192)) && !Is_causal && !Is_local && !Split && !PagedKVNonTMA && !Varlen && !Use_one_mma_wg;
+diff -ru fa-f3e1/hopper/flash_prepare_scheduler.cu /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/flash_prepare_scheduler.cu
+--- fa-f3e1/hopper/flash_prepare_scheduler.cu	2026-09-14 10:24:12.000000000 +0000
++++ /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/flash_prepare_scheduler.cu	2026-09-03 03:56:56.000000000 +0000
+@@ -58,7 +58,7 @@
+         int max_kvblocks_in_l2) {
+ 
+     static constexpr int kNumBatchPerWarp = cutlass::NumThreadsPerWarp - 1;
+-    static constexpr int kSmemSize = 1;
++    static constexpr int kSmemSize = 2;  // [0] = total (m_blocks * n_blocks), [1] = total m_blocks (tiles per head)
+     static constexpr int BLOCK_DIM_X = NumWarps * 32;
+     static constexpr int ITEMS_PER_THREAD = 1;
+     static_assert(BLOCK_DIM_X * ITEMS_PER_THREAD == NumWarps * 32);
+@@ -147,20 +147,31 @@
+         num_splits_dynamic = 1;
+     } else {
+         int total_blocks = num_m_blocks * num_n_blocks;
+-        // Warp sum
++        int total_tiles = num_m_blocks;
+         #pragma unroll
+         for (int i = cutlass::NumThreadsPerWarp / 2; i >= 1; i /= 2) {
+             total_blocks += __shfl_down_sync(0xffffffff, total_blocks, i);
++            total_tiles += __shfl_down_sync(0xffffffff, total_tiles, i);
+         }
+-        if (lane == 0) { atomicAdd(total_blocks_smem, total_blocks); }
++        if (lane == 0) { atomicAdd(total_blocks_smem, total_blocks); atomicAdd(total_blocks_smem + 1, total_tiles); }
+         __syncthreads();
+         total_blocks = total_blocks_smem[0];
+-        // 10% margin
+-        int blocks_per_sm = static_cast<int>(ceilf(float(total_blocks) * 1.1f * float(num_head) / float(num_sm)));
+-        // blocks_per_sm = std::max(1, blocks_per_sm);  // 1 is the minimum number of blocks per SM
+-        num_splits_dynamic = std::max(std::min((num_n_blocks + blocks_per_sm - 1) / blocks_per_sm, num_splits_static), 1);
+-        // num_n_blocks per work tile for the batch
+-        num_n_blocks = cutlass::ceil_div(num_n_blocks, num_splits_dynamic); 
++        total_tiles = total_blocks_smem[1] * num_head;
++        // evo2: pick the split count that minimizes the list-scheduling makespan of (near) equal-length pieces:
++        //   makespan(s) ~= ceil(T*s/num_sm) * ceil(L/s), T = tiles over all batches & heads, L = this batch's KV blocks,
++        // plus a small per-split penalty (combine kernel, partial-O traffic). The old rule (split only when one tile
++        // exceeds 1.1x the mean work per SM) never split at ~1.4 waves, idling ~30% of the SMs in the last wave
++        // for warm-turn prefill (1-3k new tokens on ~100k context).
++        float const ideal = float(total_blocks) * float(num_head) / float(num_sm);
++        int best_s = 1;
++        float best_cost = 3.0e38f;
++        for (int s = 1; s <= num_splits_static; ++s) {
++            int const pieces = cutlass::ceil_div(num_n_blocks, s);
++            float const cost = ceilf(float(total_tiles) * float(s) / float(num_sm)) * float(pieces) + 0.02f * float(s) * ideal;
++            if (cost < 0.98f * best_cost) { best_cost = cost; best_s = s; }
++        }
++        num_splits_dynamic = num_n_blocks > 0 ? best_s : 1;
++        num_n_blocks = cutlass::ceil_div(num_n_blocks, num_splits_dynamic);
+     }
+ 
+     if constexpr (Sort) {
+diff -ru fa-f3e1/hopper/heuristics.h /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/heuristics.h
+--- fa-f3e1/hopper/heuristics.h	2026-09-14 10:24:12.000000000 +0000
++++ /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/heuristics.h	2026-09-03 03:55:51.000000000 +0000
+@@ -9,7 +9,7 @@
+ 
+ inline bool use_one_mma_wg(Flash_fwd_params const& params) {
+     // assume pack_gqa for seqlen calculation
+-    return params.arch >= 90 && (params.d == 128 || params.d == 64) && !params.is_local && 
++    return params.arch >= 90 && (params.d == 128 || params.d == 64 || (params.d == 256 && params.is_e4m3)) && !params.is_local && 
+         params.seqlen_q * (params.h / params.h_k) <= 64;
+ };
+ 
+@@ -29,7 +29,7 @@
+ // splits as that would incur more HBM reads/writes.
+ // So we find the best efficiency, then find the smallest number of splits that gets 85%
+ // of the best efficiency.
+-inline int num_splits_heuristic(int total_mblocks, int num_SMs, int num_n_blocks, int num_m_blocks, int size_one_kv_head, bool is_causal_or_local, int max_splits) {
++inline int num_splits_heuristic(int total_mblocks, int num_SMs, int num_n_blocks, int num_m_blocks, int size_one_kv_head, bool is_causal_or_local, int max_splits, bool dynamic_split = false) {
+     // If we have enough to almost fill the SMs, then just use 1 split
+     // However, in the case of super long seqlen where each head of KV doesn't even fit into
+     // L2 (we assume that L2 size is 50MB), we want to split.
+@@ -40,6 +40,13 @@
+         if (size_one_kv_head > size_l2 && num_m_blocks >= num_SMs * 2 && !is_causal_or_local) {
+             return std::min((size_one_kv_head + size_l2 - 1) / size_l2, max_splits);
+         } else {
++            // evo2: few-waves regime (e.g. 188 tiles on 132 SMs = 1.42 waves -> last wave 42% full).
++            // With long KV per tile the varlen dynamic scheduler can split tiles along KV to fill the
++            // last wave; return only an UPPER BOUND here, prepare_varlen_num_blocks picks the real value.
++            float const n_waves = float(total_mblocks) / float(num_SMs);
++            if (dynamic_split && num_n_blocks >= 64 && n_waves / ceilf(n_waves) < 0.9f) {
++                return std::min(4, max_splits);
++            }
+             return 1;
+         }
+     }
+diff -ru fa-f3e1/hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp
+--- fa-f3e1/hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp	2026-09-14 10:24:14.000000000 +0000
++++ /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/mainloop_fwd_sm90_tma_gmma_ws.hpp	2026-09-03 13:33:23.000000000 +0000
+@@ -365,10 +365,10 @@
+ 
+     // These are tuned for speed. They don't affect correctness.
+     static constexpr bool UseSchedulerBarrier = (IntraWGOverlap
+-        ? (NumMmaWarpGroups >= 2) && (!Is_FP8 ? kHeadDim <= 128 : kHeadDim >= 128)
++        ? (NumMmaWarpGroups >= 2) && (!Is_FP8 ? kHeadDim <= 128 : (kHeadDim >= 128 && kHeadDim < 256))  // evo5: hd256 fp8 khong ping-pong (+2% prefill, do evo4a)
+         : NumMmaWarpGroups == 2)
+         && !LargeHeadDimV;
+-    static constexpr bool RescaleOBeforeGemm = kHeadDim > 128 && (!Is_FP8 || V_colmajor) && IntraWGOverlap;
++    static constexpr bool RescaleOBeforeGemm = kHeadDim > 128 && !Is_FP8 && IntraWGOverlap;  // D9: giong packed
+ 
+     // Host side kernel arguments
+     struct Arguments {
+@@ -385,7 +385,7 @@
+         ShapeQKV const shape_K_new;
+         StrideQK const stride_K_new;
+         Element const* const ptr_V_new;
+-        StrideV const stride_V_new;
++        StrideQK const stride_V_new;  // D9: V_new luon row-major (AppendKV tat); StrideV colmajor lam lech kieu
+         Element const* const ptr_Qv;
+         StrideQK const stride_Qv;
+         Element const* const ptr_rotary_cos;
+@@ -435,9 +435,9 @@
+         ShapeQKV const shape_K_new;
+         StrideQK const stride_K_new;
+         Element const* const ptr_V_new;
+-        StrideV const stride_V_new;
++        StrideQK const stride_V_new;  // D9: V_new luon row-major (AppendKV tat); StrideV colmajor lam lech kieu
+         Element const* const ptr_Qv;
+-        StrideV const stride_Qv;
++        StrideQK const stride_Qv;  // D9: Qv row-major nhu Arguments
+         ShapeQvPacked const shape_Qv_packed;
+         StrideQPacked const stride_Qv_packed;
+         Element const* const ptr_rotary_cos;
+@@ -732,7 +732,7 @@
+         PagedKVManager_t paged_kv_manager(
+             params.ptr_pagetable, params.shape_pagetable, params.stride_pagetable,
+             params.ptr_K, params.shape_K, params.stride_K,
+-            params.ptr_V, params.headdim_v, params.stride_V,
++            params.ptr_V, params.headdim_v, cute::conditional_return<!V_colmajor>(params.stride_V, StrideQK{}),  // D9: PagedKVManager chi dung stride V o duong non-TMA
+             params.page_size_divmod, params.blockN_per_page_size_divmod,
+             bidb_kv, bidh_kv, thread_idx, seqlen_info.seqlen_k - n_offset, seqlen_info.leftpad_k + n_offset, bidb_kv_idx
+         );
+@@ -1227,11 +1227,11 @@
+             // Don't need to store scales to send to WG1 (in the case of LargeHeadDimV) since it's 1.f
+ 
+             softmax.template online_softmax</*Is_first=*/true, /*Check_inf=*/true>(tSrS);
+-            if constexpr (Is_FP8 && !V_colmajor) { flash::permute_Cregs_fp8(tSrS); }
++            if constexpr (Is_FP8) { flash::permute_Cregs_fp8(tSrS); }  // D9
+             Tensor tOrP_acc = make_tensor(tSrS.data(), flash::convert_layout_acc_Aregs<TiledMmaPV>(tSrS.layout()));
+             Tensor tOrP = make_tensor_like<Element>(tOrP_acc);
+             convert_type_out(tOrP_acc, tOrP);
+-            if constexpr (Is_FP8 && V_colmajor) { flash::permute_Aregs_fp8(tOrP); }
++            if constexpr (false) { flash::permute_Aregs_fp8(tOrP); }  // D9: gmem da hoan vi
+             if constexpr (!MmaPV_is_RS) { write_P_to_smem(tOrP); }
+             if constexpr (!MmaPV_is_RS) { arrive_on_P_write_barrier(); }
+             --n_block;
+@@ -1272,9 +1272,9 @@
+                     warpgroup_wait<0>();
+                     pipeline_v.consumer_release(smem_pipe_read_v);  // release V
+                 }
+-                if constexpr (Is_FP8 && !V_colmajor) { flash::permute_Cregs_fp8(tSrS); }
++                if constexpr (Is_FP8) { flash::permute_Cregs_fp8(tSrS); }  // D9
+                 convert_type_out(make_tensor(tSrS.data(), tOrP.layout()), tOrP);
+-                if constexpr (Is_FP8 && V_colmajor) { flash::permute_Aregs_fp8(tOrP); }
++                if constexpr (false) { flash::permute_Aregs_fp8(tOrP); }  // D9: gmem da hoan vi
+                 if constexpr (!MmaPV_is_RS) { write_P_to_smem(tOrP); }
+                 if constexpr (!RescaleOBeforeGemm) { softmax.rescale_o(tOrO, scores_scale); }
+                 if constexpr (!MmaPV_is_RS) { arrive_on_P_write_barrier(); }
+@@ -1337,7 +1337,7 @@
+             warpgroup_wait<0>();
+             pipeline_v.consumer_release(smem_pipe_read);  // release V, otherwise producers will hang
+             softmax.rescale_o(tOrO, scores_scale);
+-            if constexpr (Is_FP8 && !V_colmajor) { flash::permute_output_fp8(tOrO); }
++            if constexpr (Is_FP8) { flash::permute_output_fp8(tOrO); }  // D9
+             ++smem_pipe_read;
+ 
+         } else {  // No intra-WG overlap
+@@ -1372,11 +1372,11 @@
+                 Tensor scores_scale = softmax.template max_get_scale</*Is_first=*/Is_first_iter, Check_inf>(tSrS);
+                 if constexpr (LargeHeadDimV && !Is_first_iter) { store_scales(scores_scale, smem_pipe_read_prev.index()); }
+                 softmax.template online_softmax</*Is_first=*/Is_first_iter, Check_inf>(tSrS);
+-                if constexpr (Is_FP8 && !V_colmajor) { flash::permute_Cregs_fp8(tSrS); }
++                if constexpr (Is_FP8) { flash::permute_Cregs_fp8(tSrS); }  // D9
+                 Tensor tOrP_acc = make_tensor(tSrS.data(), flash::convert_layout_acc_Aregs<TiledMmaPV>(tSrS.layout()));
+                 Tensor tOrP = make_tensor_like<Element>(tOrP_acc);
+                 convert_type_out(tOrP_acc, tOrP);
+-                if constexpr (Is_FP8 && V_colmajor) { flash::permute_Aregs_fp8(tOrP); }
++                if constexpr (false) { flash::permute_Aregs_fp8(tOrP); }  // D9: gmem da hoan vi
+                 if constexpr (!MmaPV_is_RS) { write_P_to_smem(tOrP); }
+                 if constexpr (!Is_first_iter) { softmax.rescale_o(tOrO, scores_scale); }
+                 if constexpr (!MmaPV_is_RS && !MmaPV_use_RS_WG1) { arrive_on_P_write_barrier(); }
+@@ -1440,7 +1440,7 @@
+                 cutlass::arch::NamedBarrier::arrive(NumMmaThreads, static_cast<uint32_t>(FwdNamedBarriers::PFull) /*id*/);
+             }
+             softmax.rescale_o(tOrO, scores_scale);
+-            if constexpr (Is_FP8 && !V_colmajor) { flash::permute_output_fp8(tOrO); }
++            if constexpr (Is_FP8) { flash::permute_output_fp8(tOrO); }  // D9
+             ++smem_pipe_read;
+         }
+         ++work_idx;
+@@ -1532,7 +1532,7 @@
+         load_scales(scores_scale, smem_pipe_read.index());
+         cutlass::arch::NamedBarrier::arrive(NumMmaThreads, static_cast<uint32_t>(FwdNamedBarriers::PEmpty) /*id*/);
+         softmax.rescale_o(tOrO, scores_scale);
+-        if constexpr (Is_FP8 && !V_colmajor) { flash::permute_output_fp8(tOrO); }
++        if constexpr (Is_FP8) { flash::permute_output_fp8(tOrO); }  // D9
+         ++smem_pipe_read;
+         return true;
+     }
+@@ -1696,7 +1696,7 @@
+         PagedKVManager_t paged_kv_manager(
+             params.ptr_pagetable, params.shape_pagetable, params.stride_pagetable,
+             params.ptr_K, params.shape_K, params.stride_K,
+-            params.ptr_V, params.headdim_v, params.stride_V,
++            params.ptr_V, params.headdim_v, cute::conditional_return<!V_colmajor>(params.stride_V, StrideQK{}),  // D9: PagedKVManager chi dung stride V o duong non-TMA
+             params.page_size_divmod, params.blockN_per_page_size_divmod,
+             bidb_kv, bidh_kv, thread_idx, seqlen_k_new, offset_k, bidb_kv_idx
+             // passing offset_k instead of leftpad_k will move the PageTable pointer to the right position
+diff -ru fa-f3e1/hopper/softmax.h /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/softmax.h
+--- fa-f3e1/hopper/softmax.h	2026-09-14 10:24:14.000000000 +0000
++++ /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/softmax.h	2026-09-03 07:28:12.000000000 +0000
+@@ -176,6 +176,12 @@
+ 
+     template<typename Tensor1>
+     __forceinline__ __device__ void rescale_o(Tensor1 &acc_o, TensorT const &scores_scale) {
++        // evo8 (FA4-style conditional rescale): skip the 128-FMUL rescale when every row of this warp has scale == 1
++        // (running max unchanged - the steady state on long context). Warp-uniform vote -> no divergence; bitwise identical.
++        bool need_rescale = false;
++        #pragma unroll
++        for (int mi = 0; mi < size(scores_scale); ++mi) { need_rescale |= (scores_scale(mi) != 1.0f); }
++        if (!__any_sync(0xffffffff, need_rescale)) { return; }
+         // Reshape acc_o from (MMA=4, MMA_M, MMA_K) to (nrow=(2, MMA_M), ncol=(2, MMA_K))
+         Tensor acc_o_rowcol = make_tensor(acc_o.data(), flash::convert_layout_acc_rowcol(acc_o.layout()));
+         static_assert(CUTE_STATIC_V(size<0>(acc_o_rowcol)) == kNRows);
+diff -ru fa-f3e1/hopper/static_switch.h /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/static_switch.h
+--- fa-f3e1/hopper/static_switch.h	2026-09-14 10:24:14.000000000 +0000
++++ /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/static_switch.h	2026-09-03 13:02:20.000000000 +0000
+@@ -180,6 +180,9 @@
+ #else
+   #define VCOLMAJOR_SWITCH BOOL_SWITCH
+ #endif
++// D9: luon bat V_colmajor (fork vLLM tat bang macro -> descriptor TMA dung nhanh row-major, sai)
++#undef VCOLMAJOR_SWITCH
++#define VCOLMAJOR_SWITCH BOOL_SWITCH
+ 
+ #define HEADDIM_SWITCH(HEADDIM, ...)                                                             \
+   [&] {                                                                                          \
+diff -ru fa-f3e1/hopper/tile_size.h /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/tile_size.h
+--- fa-f3e1/hopper/tile_size.h	2026-09-14 10:24:14.000000000 +0000
++++ /mnt/myvolumea/lab-3-9-duc/fa_evolve/vllm-fa-d9/hopper/tile_size.h	2026-09-03 03:55:51.000000000 +0000
+@@ -56,8 +56,10 @@
+             // Decode tiles — independent of two-level accumulation setting
+             if (headdim <= 96) {
+                 return {64, 128, true, true};
+-            } else {
++            } else if (headdim <= 192) {
+                 return {64, 96, true, true};
++            } else {
++                return {64, 128, true, true};  // evo1: hd256 fp8 decode, 1 MMA WG, cung inner loop voi tile 128x128
+             }
+         } else {
+             // Prefill tiles — two-level accumulation needs smaller tiles to reduce

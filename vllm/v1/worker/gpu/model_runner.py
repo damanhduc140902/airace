@@ -36,6 +36,8 @@ from vllm.distributed.parallel_state import (
     get_pp_group,
 )
 from vllm.forward_context import BatchDescriptor, set_forward_context
+from vllm.airace import PTAIL as _AIRACE_PTAIL
+from vllm.airace import ptail
 from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe.all2all_utils import get_ep_all2all_manager
 from vllm.model_executor.layers.fused_moe.routed_experts_capturer import (
@@ -282,6 +284,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
             device=self.device,
             num_prefill_lookahead=num_prefill_lookahead,
         )
+        if self.speculator is not None:  # [airace] the n-gram overlay reads the token history
+            self.speculator.req_states = self.req_states
         self.adaptive_verification: AdaptiveVerificationManager | None = None
         self.input_buffers = InputBuffers(
             max_num_reqs=self.max_num_reqs,
@@ -1405,7 +1409,18 @@ class GPUModelRunner(LoRAModelRunnerMixin):
         )
 
     @torch.inference_mode()
-    def execute_model(
+    def execute_model(self, scheduler_output, intermediate_tensors=None, dummy_run=False,
+                      skip_attn_for_dummy_run=False, is_profile=False, context_len=0):
+        if _AIRACE_PTAIL:  # [airace] ptail: expose this step's checkpoint plan to the GDN layers
+            ptail.runner_before_execute(scheduler_output)
+        try:
+            return self._execute_model_impl(scheduler_output, intermediate_tensors, dummy_run,
+                                            skip_attn_for_dummy_run, is_profile, context_len)
+        finally:
+            if _AIRACE_PTAIL:
+                ptail.runner_after_execute(scheduler_output)
+
+    def _execute_model_impl(
         self,
         scheduler_output: SchedulerOutput,
         intermediate_tensors: IntermediateTensors | None = None,

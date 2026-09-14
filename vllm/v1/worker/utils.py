@@ -585,7 +585,13 @@ def copy_kv_cache_blocks_inplace(
         # Block-major backing storage: block i owns the contiguous byte range
         # [i * page_size, (i + 1) * page_size).
         assert blocks.numel() % num_blocks == 0
-        blocks = blocks.view(num_blocks, -1)
+        nb = num_blocks
+        if blocks.numel() % nb != 0:
+            # [airace] the GDN CUDA-graph scratch slot lives outside the scheduler's pool -> the storage
+            # holds one block more than num_blocks; index by the tensor's own slot count instead.
+            nb = int(tensor.shape[0])
+            assert blocks.numel() % nb == 0, (blocks.numel(), num_blocks, nb)
+        blocks = blocks.view(nb, -1)
         blocks[dst_indices] = blocks[src_indices]
 
 

@@ -10,6 +10,8 @@ from vllm.distributed.kv_events import (
     BlockStored,
     KVCacheEvent,
 )
+from vllm.airace import PTAIL as _AIRACE_PTAIL
+from vllm.airace import ptail
 from vllm.logger import init_logger
 from vllm.v1.core.kv_cache_metrics import KVCacheMetricsCollector
 from vllm.v1.core.kv_cache_utils import (
@@ -222,7 +224,15 @@ class BlockPool:
             cached_blocks.append(block)
         return cached_blocks
 
-    def cache_full_blocks(
+    def cache_full_blocks(self, request, blocks, num_cached_blocks, num_full_blocks, block_size, kv_cache_group_id,
+                          block_mask=None) -> None:
+        # [airace] ptail: keep the checkpoint hash of an attention block when the block fills up
+        keep = ptail.cache_full_blocks_pre(self, blocks, num_cached_blocks, num_full_blocks) if _AIRACE_PTAIL else ()
+        self._cache_full_blocks_impl(request, blocks, num_cached_blocks, num_full_blocks, block_size, kv_cache_group_id, block_mask)
+        if keep:
+            ptail.cache_full_blocks_post(self, keep)
+
+    def _cache_full_blocks_impl(
         self,
         request: Request,
         blocks: list[KVCacheBlock],
@@ -762,6 +772,12 @@ class BlockPool:
             self._maybe_evict_cached_block(block)
 
     def reset_prefix_cache(self) -> bool:
+        r = self._reset_prefix_cache_impl()
+        if r and _AIRACE_PTAIL:  # [airace]
+            ptail.on_reset_prefix_cache()
+        return r
+
+    def _reset_prefix_cache_impl(self) -> bool:
         """Reset prefix cache. This function may be used in RLHF
         flows to invalid prefix caching after the weights are updated,
         or used for resetting prefix caching status for benchmarking.

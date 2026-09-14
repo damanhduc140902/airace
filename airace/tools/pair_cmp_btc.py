@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""pair_cmp_btc.py TAG_A TAG_B - ghep tung request giua hai bench BTC (conc 20, mcl 500000)
+va so TTFT. Ban BTC cua tools/pair_cmp.py: doi duong dan artifact (-btc-c20-mcl500000-)
+va doi thang s_ttft sang cua BTC (F=100 ms, C=2000 ms) thay vi 0/6000 cu.
+
+DUNG CAI NAY, DUNG DUNG DELTA ERS THO: nhieu run-to-run cung cau hinh khoang +/-0.006 ERS,
+nen chenh nho hon nguong do khong phai tin hieu. Ghep cap tung request thi thay duoc.
+"""
+import json, sys, os, statistics as st
+
+BASE = os.environ.get("R3", "/mnt/myvolumea/round3_namle_simulate_ers")
+CONC = os.environ.get("CONCURRENCY", "20")
+MCL = os.environ.get("MAX_CONTEXT_LENGTH", "500000")
+SEED = os.environ.get("SEED", "20260707")
+SUB = "%s-btc-c" + CONC + "-mcl" + MCL + "-s" + SEED
+PAT = os.path.join(BASE, "bench", "artifacts", SUB, "profile_export.jsonl")
+
+
+def s_ttft(t, F=100.0, C=2000.0):
+    v = (C - t) / (C - F)
+    v = 0.0 if v < 0 else (1.0 if v > 1 else v)
+    return 0.5 * v ** 2
+
+
+def load(tag):
+    p = PAT % tag
+    if not os.path.exists(p):
+        alt = os.path.join(BASE, "bench", "artifacts", tag, "profile_export.jsonl")
+        if os.path.exists(alt):
+            p = alt
+        else:
+            raise SystemExit("khong thay artifact cho tag %r:\n  %s" % (tag, p))
+    d = {}
+    for l in open(p, encoding="utf-8"):
+        l = l.strip()
+        if not l:
+            continue
+        r = json.loads(l)
+        m, me = r["metadata"], r["metrics"]
+        if m.get("benchmark_phase") != "profiling":
+            continue
+        t = me.get("time_to_first_token", {}).get("value")
+        if t is None:
+            continue
+        k = (m["source_trace_id"], m.get("source_kind"), m["source_outer_idx"], m["turn_index"], 0)
+        if k in d:
+            k = k[:4] + (me["input_sequence_length"]["value"],)
+        d[k] = t
+    return d
+
+
+if len(sys.argv) < 3:
+    raise SystemExit(__doc__)
+a, b = load(sys.argv[1]), load(sys.argv[2])
+common = sorted(set(a) & set(b), key=lambda k: b[k] - a[k])
+if not common:
+    raise SystemExit("khong ghep duoc cap nao")
+d = [b[k] - a[k] for k in common]
+print("%s: n=%d  %s: n=%d  cap ghep=%d" % (sys.argv[1], len(a), sys.argv[2], len(b), len(common)))
+print("delta TTFT (B-A) ms: median %+.0f mean %+.0f ; B nhanh hon o %d/%d"
+      % (st.median(d), st.mean(d), sum(1 for x in d if x < 0), len(d)))
+ga = sum(s_ttft(a[k]) for k in common) / len(common)
+gb = sum(s_ttft(b[k]) for k in common) / len(common)
+print("s_ttft (thang BTC 100/2000) tren cap ghep: A %.4f  B %.4f  (delta %+.4f ERS)"
+      % (ga, gb, gb - ga))
+print("  chet >2s: A %d  B %d   | kep <=100ms: A %d  B %d"
+      % (sum(1 for k in common if a[k] > 2000), sum(1 for k in common if b[k] > 2000),
+         sum(1 for k in common if a[k] <= 100), sum(1 for k in common if b[k] <= 100)))
+print("top cai thien (cid, kind, outer, turn, isl, A->B):")
+for k in common[:8]:
+    print("  %s %s oi%d t%d isl=%s  %.0f -> %.0f"
+          % (k[0][:8], (k[1] or "")[5:], k[2], k[3], k[4], a[k], b[k]))
+print("top hoi quy:")
+for k in common[-8:][::-1]:
+    print("  %s %s oi%d t%d isl=%s  %.0f -> %.0f"
+          % (k[0][:8], (k[1] or "")[5:], k[2], k[3], k[4], a[k], b[k]))
+print("chi co o B: %d, chi co o A: %d (khac so request hoan thanh trong 900 s)"
+      % (len([k for k in b if k not in a]), len([k for k in a if k not in b])))

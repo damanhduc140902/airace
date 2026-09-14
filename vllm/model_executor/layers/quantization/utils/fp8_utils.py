@@ -29,6 +29,8 @@ from vllm.model_executor.parameter import (
 from vllm.model_executor.utils import set_weight_attrs
 from vllm.platforms import current_platform
 from vllm.triton_utils import tl, triton
+from vllm.airace import FASTQUANT as _AIRACE_FASTQUANT
+from vllm.airace.fastquant import per_token_group_quant_fp8_fast
 from vllm.utils.deep_gemm import (
     get_tma_aligned_size,
     is_deep_gemm_e8m0_used,
@@ -559,6 +561,11 @@ def per_token_group_quant_fp8(
     """
     if use_ue8m0 is None:
         use_ue8m0 = is_deep_gemm_e8m0_used()
+    if _AIRACE_FASTQUANT:  # [airace] Triton quantiser, bitwise identical in the UE8M0 mode
+        _fast = per_token_group_quant_fp8_fast(x, group_size, eps, dtype, column_major_scales,
+                                               tma_aligned_scales, out_q, use_ue8m0)
+        if _fast is not None:
+            return _fast
     dtype = current_platform.fp8_dtype() if dtype is None else dtype
     assert x.shape[-1] % group_size == 0, (
         f"the last dimension of `x` {x.shape[-1]} must be divisible "

@@ -1,0 +1,1002 @@
+{
+ "5120x17408": [
+  [
+   24,
+   32,
+   {
+    "block_shape": [
+     32,
+     256,
+     64
+    ],
+    "warp_shape": [
+     32,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true,
+    "multi_cast_size_a": 1,
+    "reduce_overlap_last_stage_only": false
+   }
+  ],
+  [
+   32,
+   40,
+   {
+    "block_shape": [
+     40,
+     256,
+     64
+    ],
+    "warp_shape": [
+     40,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true,
+    "multi_cast_size_a": 1,
+    "reduce_overlap_last_stage_only": false
+   }
+  ],
+  [
+   40,
+   48,
+   {
+    "block_shape": [
+     48,
+     256,
+     64
+    ],
+    "warp_shape": [
+     48,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true,
+    "multi_cast_size_a": 1,
+    "reduce_overlap_last_stage_only": false
+   }
+  ],
+  [
+   48,
+   56,
+   {
+    "block_shape": [
+     56,
+     256,
+     64
+    ],
+    "warp_shape": [
+     56,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true,
+    "multi_cast_size_a": 1,
+    "reduce_overlap_last_stage_only": false
+   }
+  ],
+  [
+   56,
+   64,
+   {
+    "block_shape": [
+     64,
+     256,
+     64
+    ],
+    "warp_shape": [
+     64,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true,
+    "multi_cast_size_a": 1,
+    "reduce_overlap_last_stage_only": false
+   }
+  ]
+ ],
+ "34816x5120": [
+  [
+   24,
+   32,
+   {
+    "block_shape": [
+     32,
+     512,
+     64
+    ],
+    "warp_shape": [
+     32,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true,
+    "multi_cast_size_a": 1,
+    "reduce_overlap_last_stage_only": false
+   }
+  ],
+  [
+   32,
+   40,
+   {
+    "block_shape": [
+     40,
+     512,
+     64
+    ],
+    "warp_shape": [
+     40,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true,
+    "multi_cast_size_a": 1,
+    "reduce_overlap_last_stage_only": false,
+    "num_write_splits": 1
+   }
+  ],
+  [
+   40,
+   48,
+   {
+    "block_shape": [
+     48,
+     512,
+     64
+    ],
+    "warp_shape": [
+     48,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true,
+    "multi_cast_size_a": 1,
+    "reduce_overlap_last_stage_only": false
+   }
+  ],
+  [
+   48,
+   56,
+   {
+    "block_shape": [
+     56,
+     512,
+     64
+    ],
+    "warp_shape": [
+     56,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true,
+    "multi_cast_size_a": 1,
+    "reduce_overlap_last_stage_only": false
+   }
+  ],
+  [
+   56,
+   64,
+   {
+    "block_shape": [
+     64,
+     512,
+     64
+    ],
+    "warp_shape": [
+     64,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true,
+    "multi_cast_size_a": 1,
+    "reduce_overlap_last_stage_only": false,
+    "num_write_splits": 1
+   }
+  ]
+ ],
+ "5120x6144": [
+  [
+   0,
+   8,
+   {
+    "block_shape": [
+     8,
+     256,
+     64
+    ],
+    "warp_shape": [
+     8,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   8,
+   16,
+   {
+    "block_shape": [
+     16,
+     256,
+     64
+    ],
+    "warp_shape": [
+     16,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   16,
+   24,
+   {
+    "block_shape": [
+     24,
+     256,
+     64
+    ],
+    "warp_shape": [
+     24,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   24,
+   32,
+   {
+    "block_shape": [
+     32,
+     256,
+     64
+    ],
+    "warp_shape": [
+     32,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   32,
+   40,
+   {
+    "block_shape": [
+     40,
+     256,
+     64
+    ],
+    "warp_shape": [
+     40,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   40,
+   48,
+   {
+    "block_shape": [
+     48,
+     256,
+     64
+    ],
+    "warp_shape": [
+     48,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   48,
+   56,
+   {
+    "block_shape": [
+     56,
+     256,
+     64
+    ],
+    "warp_shape": [
+     56,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   56,
+   64,
+   {
+    "block_shape": [
+     64,
+     256,
+     64
+    ],
+    "warp_shape": [
+     64,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ]
+ ],
+ "14336x5120": [
+  [
+   0,
+   8,
+   {
+    "block_shape": [
+     8,
+     256,
+     64
+    ],
+    "warp_shape": [
+     8,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   8,
+   16,
+   {
+    "block_shape": [
+     16,
+     256,
+     64
+    ],
+    "warp_shape": [
+     16,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   16,
+   24,
+   {
+    "block_shape": [
+     24,
+     256,
+     64
+    ],
+    "warp_shape": [
+     24,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   24,
+   32,
+   {
+    "block_shape": [
+     32,
+     256,
+     64
+    ],
+    "warp_shape": [
+     32,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   32,
+   40,
+   {
+    "block_shape": [
+     40,
+     512,
+     64
+    ],
+    "warp_shape": [
+     40,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   40,
+   48,
+   {
+    "block_shape": [
+     48,
+     512,
+     64
+    ],
+    "warp_shape": [
+     48,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   48,
+   56,
+   {
+    "block_shape": [
+     56,
+     512,
+     64
+    ],
+    "warp_shape": [
+     56,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   56,
+   64,
+   {
+    "block_shape": [
+     64,
+     512,
+     64
+    ],
+    "warp_shape": [
+     64,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ]
+ ],
+ "16384x5120": [
+  [
+   0,
+   8,
+   {
+    "block_shape": [
+     8,
+     512,
+     64
+    ],
+    "warp_shape": [
+     8,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   8,
+   16,
+   {
+    "block_shape": [
+     16,
+     512,
+     64
+    ],
+    "warp_shape": [
+     16,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   16,
+   24,
+   {
+    "block_shape": [
+     24,
+     256,
+     64
+    ],
+    "warp_shape": [
+     24,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 3,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   24,
+   32,
+   {
+    "block_shape": [
+     32,
+     512,
+     64
+    ],
+    "warp_shape": [
+     32,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   32,
+   40,
+   {
+    "block_shape": [
+     40,
+     512,
+     64
+    ],
+    "warp_shape": [
+     40,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   40,
+   48,
+   {
+    "block_shape": [
+     48,
+     512,
+     64
+    ],
+    "warp_shape": [
+     48,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   48,
+   56,
+   {
+    "block_shape": [
+     56,
+     512,
+     64
+    ],
+    "warp_shape": [
+     56,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   56,
+   64,
+   {
+    "block_shape": [
+     64,
+     512,
+     64
+    ],
+    "warp_shape": [
+     64,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ]
+ ],
+ "248320x5120": [
+  [
+   0,
+   8,
+   {
+    "block_shape": [
+     8,
+     512,
+     64
+    ],
+    "warp_shape": [
+     8,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   8,
+   16,
+   {
+    "block_shape": [
+     16,
+     512,
+     64
+    ],
+    "warp_shape": [
+     16,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   16,
+   24,
+   {
+    "block_shape": [
+     24,
+     512,
+     64
+    ],
+    "warp_shape": [
+     24,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   24,
+   32,
+   {
+    "block_shape": [
+     32,
+     256,
+     64
+    ],
+    "warp_shape": [
+     32,
+     64,
+     64
+    ],
+    "num_stages": 3,
+    "num_ctas_per_sm": 2,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   32,
+   40,
+   {
+    "block_shape": [
+     40,
+     512,
+     64
+    ],
+    "warp_shape": [
+     40,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   40,
+   48,
+   {
+    "block_shape": [
+     48,
+     512,
+     64
+    ],
+    "warp_shape": [
+     48,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   48,
+   56,
+   {
+    "block_shape": [
+     56,
+     512,
+     64
+    ],
+    "warp_shape": [
+     56,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ],
+  [
+   56,
+   64,
+   {
+    "block_shape": [
+     64,
+     512,
+     64
+    ],
+    "warp_shape": [
+     64,
+     64,
+     64
+    ],
+    "num_stages": 4,
+    "num_ctas_per_sm": 1,
+    "use_stream_k": true,
+    "use_f16_accum": false,
+    "use_mbarrier": true,
+    "use_tma": true,
+    "use_warp_spec": true
+   }
+  ]
+ ]
+}

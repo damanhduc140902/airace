@@ -13,6 +13,8 @@ from vllm.distributed import (
     tensor_model_parallel_all_gather,
     tensor_model_parallel_gather,
 )
+from vllm.airace import LMH_TARGET as _AIRACE_LMH_TARGET
+from vllm.airace import humming
 from vllm.logger import init_logger
 from vllm.model_executor.custom_op import PluggableLayer
 from vllm.model_executor.layers.vocab_parallel_embedding import (
@@ -136,6 +138,10 @@ class LogitsProcessor(PluggableLayer):
         embedding_bias: torch.Tensor | None,
     ) -> torch.Tensor:
         """Project hidden states through the lm_head, honoring head_dtype."""
+        if _AIRACE_LMH_TARGET:  # [airace] int8 Humming lm_head at small M (decode)
+            _out = humming.apply_target_head(self, lm_head, hidden_states, embedding_bias)
+            if _out is not None:
+                return _out
         if self.head_dtype is None or self.head_dtype == hidden_states.dtype:
             return lm_head.quant_method.apply(
                 lm_head, hidden_states, bias=embedding_bias

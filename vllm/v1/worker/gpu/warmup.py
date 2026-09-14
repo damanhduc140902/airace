@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import os
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from typing import Any
@@ -9,6 +10,9 @@ import numpy as np
 import torch
 
 from vllm import PoolingParams, SamplingParams
+from vllm.airace import GDNCG as _AIRACE_GDNCG
+from vllm.airace import WARMUP as _AIRACE_WARMUP
+from vllm.airace import gdn_cudagraph
 from vllm.logger import init_logger
 from vllm.multimodal.inputs import MultiModalFeatureSpec, PlaceholderRange
 from vllm.utils.math_utils import cdiv
@@ -199,7 +203,7 @@ def run_mixed_prefill_decode_warmup(
 
 
 @torch.inference_mode()
-def warmup_kernels(
+def _warmup_kernels_impl(
     model_runner: GPUModelRunner,
     worker_execute_model: Callable[[SchedulerOutput], Any],
     worker_sample_tokens: Callable[[GrammarOutput | None], Any],
@@ -415,3 +419,69 @@ def warmup_kernels(
     worker_execute_model(cleanup_output)
     model_runner.kv_connector.set_disabled(False)
     torch.accelerator.synchronize()
+
+
+# --------------------------------------------------------------------------- [airace] extra warm-up
+_AIRACE_WARMUP_LENS = [int(x) for x in os.environ.get(
+    "VLLM_FIX_WARMUP_LENS",
+    "63,127,191,255,319,383,447,511,575,639,703,767,831,895,959,1023,1151,1279,1407,1535,1663,1791,1919,2047,"
+    "16,17,31,32,33,65,129,257,513,1000,1025,1500,2049,3000,4096,4097,8192,12000,16383",
+).split(",") if x.strip()]
+
+
+def _airace_warm_topk_topp(model_runner) -> None:
+    """The Triton top-k/top-p kernel is otherwise JIT-compiled by the first request with top_k/top_p."""
+    import time
+    import torch
+    try:
+        from vllm.v1.sample.ops.topk_topp_triton import apply_top_k_top_p_triton
+        vocab = int(model_runner.model_config.get_vocab_size())
+        dev = model_runner.device
+        t0 = time.perf_counter()
+        n = 0
+        for B in (1, 16, 3):
+            logits = torch.randn(B, vocab, device=dev, dtype=torch.float32)
+            k = torch.full((B,), 40, device=dev, dtype=torch.int32)
+            p = torch.full((B,), 0.9, device=dev, dtype=torch.float32)
+            for kk, pp in ((k, p), (None, p), (k, None)):
+                apply_top_k_top_p_triton(logits.clone(), kk, pp)
+                n += 1
+        torch.cuda.synchronize()
+        logger.info("[airace] warmup: top-k/top-p Triton %d combos (%.1f s)", n, time.perf_counter() - t0)
+    except Exception as e:  # noqa: BLE001
+        logger.warning("[airace] warmup: top-k/top-p failed %r", e)
+
+
+def warmup_kernels(
+    model_runner: GPUModelRunner,
+    worker_execute_model: Callable[[SchedulerOutput], Any],
+    worker_sample_tokens: Callable[[GrammarOutput | None], Any],
+) -> None:
+    """Stock warm-up, then [airace] real prefill lengths (the stock warm-up prefills 9 tokens per request, so the
+    Triton kernels of a 16k chunk - conv1d, quantiser, prepare_dflash_inputs - would JIT while serving) and the
+    capture of the GDN CUDA graphs for every token bucket."""
+    _warmup_kernels_impl(model_runner, worker_execute_model, worker_sample_tokens)
+    if not _AIRACE_WARMUP or model_runner.is_encoder_only:
+        return
+    import time
+    t0 = time.perf_counter()
+    n_ok = 0
+    if _AIRACE_GDNCG:
+        gdn_cudagraph.set_capture(True)
+    for L in _AIRACE_WARMUP_LENS:
+        try:
+            ok = run_mixed_prefill_decode_warmup(
+                model_runner, worker_execute_model, worker_sample_tokens, L + 1, req_id_prefix="_airace_warm_%d" % L)
+            n_ok += 1 if ok else 0
+        except Exception as e:  # noqa: BLE001
+            logger.warning("[airace] warmup: L=%d failed %r", L, e)
+    if _AIRACE_GDNCG:
+        gdn_cudagraph.set_capture(False)
+        gdn_cudagraph.report()
+    _airace_warm_topk_topp(model_runner)
+    try:
+        import torch
+        torch.accelerator.synchronize()
+    except Exception:  # noqa: BLE001
+        pass
+    logger.info("[airace] warmup: %d/%d extra prefill+decode steps (%.1f s)", n_ok, len(_AIRACE_WARMUP_LENS), time.perf_counter() - t0)

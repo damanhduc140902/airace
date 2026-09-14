@@ -250,6 +250,12 @@ class SchedulerOutput:
     ec_connector_metadata: ECConnectorMetadata | None = None
     # EC Cache Manager metadata
     ec_manager_metadata: EncoderCacheManagerMetadata | None = None
+
+    # [airace] emit-first: a request finished its prompt in this step (Scheduler.schedule)
+    airace_emit_first: bool = False
+    # [airace] ptail: checkpoint step id and {req_id: (T, cow block ids)} for this step
+    ptail_step: int | None = None
+    ptail_tails: dict | None = None
     # Block IDs freshly allocated from the pool during this scheduling step.
     # The worker zeros the corresponding GPU memory before the blocks are used,
     # preventing stale NaN/data from corrupting attention or SSM computation.

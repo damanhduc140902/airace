@@ -8,6 +8,9 @@ import torch
 import vllm.envs as envs
 from vllm.config import get_current_vllm_config
 from vllm.distributed import get_tensor_model_parallel_world_size
+from vllm.airace import HUMMING as _AIRACE_HUMMING
+from vllm.airace import K2 as _AIRACE_K2
+from vllm.airace import deepgemm_k2, humming
 from vllm.logger import init_logger
 from vllm.model_executor.kernels.linear import (
     init_fp8_linear_kernel,
@@ -368,6 +371,14 @@ class Fp8LinearMethod(LinearMethodBase):
         self.use_marlin = isinstance(self.fp8_linear, MarlinFP8ScaledMMLinearKernel)
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+        # [airace] W4A16 Humming copy for small-M decode (the FP8 weight is kept for prefill), then the
+        # optional K2 scale pairing (DeepGEMM promotion every 2 K-blocks).
+        if not (_AIRACE_HUMMING and humming.wants_layer(self, layer) and humming.convert_fp8_linear(self, layer)):
+            self._process_weights_after_loading_impl(layer)
+        if _AIRACE_K2:
+            deepgemm_k2.pair_layer(layer)
+
+    def _process_weights_after_loading_impl(self, layer: torch.nn.Module) -> None:
         if self.use_marlin:
             if not self.block_quant:
                 # Canonicalize to (K, N) for the kernel.
@@ -416,6 +427,16 @@ class Fp8LinearMethod(LinearMethodBase):
         self.fp8_linear.process_weights_after_loading(layer)
 
     def apply(
+        self,
+        layer: torch.nn.Module,
+        x: torch.Tensor,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        if getattr(layer, "_hum_id", None) is not None:  # [airace] converted layer -> Humming at M <= max_tokens
+            return humming.apply_fp8_linear(layer, x, bias)
+        return self.apply_fp8(layer, x, bias)
+
+    def apply_fp8(
         self,
         layer: torch.nn.Module,
         x: torch.Tensor,

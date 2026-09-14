@@ -73,6 +73,14 @@ T = TypeVar("T")
 
 PIN_MEMORY = is_pin_memory_available()
 
+from vllm.airace import FASTADD as _AIRACE_FASTADD  # noqa: E402
+from vllm.airace import H2D as _AIRACE_H2D  # noqa: E402
+from vllm.airace import env_int as _airace_env_int  # noqa: E402
+
+_AIRACE_H2D_MAX = _airace_env_int("VLLM_FIX_H2D_MAX", 65536)
+_AIRACE_NP_DTYPE = {torch.int32: np.int32, torch.int64: np.int64, torch.float32: np.float32,
+                    torch.bool: np.bool_, torch.int16: np.int16, torch.uint8: np.uint8}
+
 
 def is_quantized_kv_cache(kv_cache_dtype: str) -> bool:
     return (
@@ -693,6 +701,22 @@ def async_tensor_h2d(
     dtype: torch.dtype | None = None,
 ) -> torch.Tensor:
     """Copy list/numpy array/tensor async from host to device."""
+    if _AIRACE_FASTADD and isinstance(data, list) and len(data) > 4096 and dtype in _AIRACE_NP_DTYPE:
+        # [airace] large token-id lists: np.array(list) is 2-3x faster than torch.tensor(list)
+        t = torch.from_numpy(np.array(data, dtype=_AIRACE_NP_DTYPE[dtype]))
+        if PIN_MEMORY:
+            t = t.pin_memory()
+        return t.to(device=device, non_blocking=True)
+    if _AIRACE_H2D:
+        # [airace] small staging copies: skip pin_memory (cudaHostAlloc ~3 ms per call, 3 calls per prefill step)
+        if isinstance(data, list):
+            if len(data) <= _AIRACE_H2D_MAX:
+                t = torch.tensor(data, dtype=dtype, device="cpu")
+                return t.to(device=device, dtype=dtype, non_blocking=True)
+        elif isinstance(data, np.ndarray) and data.size <= 4096:
+            return torch.from_numpy(data).to(device=device, dtype=dtype, non_blocking=True)
+        elif isinstance(data, torch.Tensor) and data.is_cpu and data.numel() <= 4096:
+            return data.to(device=device, dtype=dtype, non_blocking=True)
     if isinstance(data, np.ndarray):
         data = torch.from_numpy(data)
     if isinstance(data, torch.Tensor):

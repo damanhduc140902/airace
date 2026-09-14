@@ -67,6 +67,68 @@ from vllm.utils.torch_utils import (
 )
 from vllm.v1.attention.backends.gdn_attn import GDNAttentionMetadata
 
+# ---- [gdnst] decode_opt 2026-09-05: stride-aware spec-decode recurrent kernel (bitwise) -> no torch.cat / .contiguous() copies
+# [airace] the memoised-metadata / strided-kernel / ptail / CUDA-graph hooks below are team additions
+import os as _os
+from vllm.airace import GDNCG as _AIRACE_GDNCG
+from vllm.airace import PTAIL as _AIRACE_PTAIL
+from vllm.airace import gdn_cudagraph
+_GDN_STRIDED = _os.environ.get("VLLM_GDN_STRIDED", "1") == "1"
+_GDN_STRIDED_CHECK = int(_os.environ.get("VLLM_GDN_STRIDED_CHECK", "0"))
+_GDNST_STAT = {"strided": 0, "orig": 0, "check_ok": 0, "check_bad": 0}
+if _GDN_STRIDED:
+    from vllm.airace import gdn_strided as _gdn_strided
+    print("[gdnst] VLLM_GDN_STRIDED=1: spec-decode GDN recurrent kernel reads q/k/v/a/b views in place (check=%d)" % _GDN_STRIDED_CHECK, flush=True)
+
+
+def _gdn_spec_gating(**kw):
+    if not _GDN_STRIDED:
+        _GDNST_STAT["orig"] += 1
+        return fused_sigmoid_gating_delta_rule_update(**kw)
+    if _GDN_STRIDED_CHECK and _GDNST_STAT["strided"] < _GDN_STRIDED_CHECK and not torch.cuda.is_current_stream_capturing():
+        # reference A: original launcher on the SAME (strided) tensors, final states to scratch (it does .contiguous() itself)
+        kw_ref = dict(kw); kw_ref["inplace_final_state"] = False
+        o_ref, _ = fused_sigmoid_gating_delta_rule_update(**kw_ref)
+        # snapshot the initial slots before the strided kernel overwrites them (for an offline repro of the first mismatch)
+        _idx = kw["ssm_state_indices"]; _acc = kw["num_accepted_tokens"]; _st = kw["initial_state"]
+        _nv = int(kw["cu_seqlens"][-1].item()) if kw.get("cu_seqlens") is not None else o_ref.shape[0]
+        _nreq = int(kw["cu_seqlens"].numel()) - 1
+        _init_slots = _idx[torch.arange(_nreq, device=_idx.device), (_acc[:_nreq].long() - 1).clamp(min=0)]
+        _init_states = _st[_init_slots.long()].clone() if _GDNST_STAT["check_bad"] == 0 else None
+        o, st = _gdn_strided.fused_sigmoid_gating_delta_rule_update_strided(**kw)
+        _GDNST_STAT["strided"] += 1
+        # kernels return [1, T, HV, V]: compare the VALID token rows only (padded rows of new_empty are never written)
+        _o3 = o.reshape(-1, o.shape[-2], o.shape[-1])[:_nv]; _r3 = o_ref.reshape(-1, o_ref.shape[-2], o_ref.shape[-1])[:_nv]
+        ok = bool(torch.equal(_o3, _r3))
+        _GDNST_STAT["check_ok" if ok else "check_bad"] += 1
+        if not ok and _GDNST_STAT["check_bad"] == 1:
+            d = (_o3.float() - _r3.float()).abs()
+            bad_rows = int((d.amax(dim=(1, 2)) > 0).sum().item())
+            print("[gdnst] FIRST MISMATCH: nv=%d nreq=%d bad_rows=%d maxdiff=%.3e nan_o=%d nan_ref=%d o.shape=%s | q %s %s | a %s %s | v %s %s | idx %s acc %s" % (
+                _nv, _nreq, bad_rows, d.max().item(), int(torch.isnan(_o3).sum()), int(torch.isnan(_r3).sum()), tuple(o.shape),
+                tuple(kw["q"].shape), tuple(kw["q"].stride()), tuple(kw["a"].shape), tuple(kw["a"].stride()), tuple(kw["v"].shape), tuple(kw["v"].stride()),
+                tuple(_idx.shape), _acc[:_nreq].tolist()), flush=True)
+            try:
+                torch.save({"q": kw["q"].contiguous().cpu(), "k": kw["k"].contiguous().cpu(), "v": kw["v"].contiguous().cpu(), "a": kw["a"].contiguous().cpu(),
+                            "b": kw["b"].contiguous().cpu(), "A_log": kw["A_log"].cpu(), "dt_bias": kw["dt_bias"].cpu(), "cu": kw["cu_seqlens"].cpu(),
+                            "idx": _idx.cpu(), "acc": _acc.cpu(), "init_slots": _init_slots.cpu(), "init_states": _init_states.cpu(),
+                            "o": o.cpu(), "o_ref": o_ref.cpu(), "q_strides": kw["q"].stride(), "a_strides": kw["a"].stride(), "v_strides": kw["v"].stride()},
+                           "/root/.cache/vllm/gdnst_dump.pt")
+                print("[gdnst] dumped /root/.cache/vllm/gdnst_dump.pt", flush=True)
+            except Exception as e:  # noqa: BLE001
+                print("[gdnst] dump failed %r" % (e,), flush=True)
+        if not ok or _GDNST_STAT["strided"] % 48 == 1:
+            print("[gdnst] check %d: bitwise=%s (ok=%d bad=%d)" % (_GDNST_STAT["strided"], ok, _GDNST_STAT["check_ok"], _GDNST_STAT["check_bad"]), flush=True)
+        return o, st
+    _GDNST_STAT["strided"] += 1
+    return _gdn_strided.fused_sigmoid_gating_delta_rule_update_strided(**kw)
+
+
+import atexit as _atexit
+_atexit.register(lambda: print("[gdnst] calls: strided=%d orig=%d check ok=%d bad=%d views=%s [KET THUC]" % (
+    _GDNST_STAT["strided"], _GDNST_STAT["orig"], _GDNST_STAT["check_ok"], _GDNST_STAT["check_bad"],
+    getattr(globals().get("_gdn_strided"), "_STAT", None)), flush=True))
+
 # Optional ROCm AITER Triton kernels for the GDN decode path.
 # Availability is checked centrally via rocm_aiter_ops; the actual function
 # references are imported here so that they can be called without per-call
@@ -168,6 +230,17 @@ def _log_gdn_backend_decision(
         )
 
 
+_GDN2_CHECK = os.environ.get("VLLM_GDN2_CHECK", "0") == "1"   # [gdn2] verify slice == index_select (sync, test only)
+_GDN2_STAT = {"slice": 0, "gather": 0, "direct": 0, "checked": 0, "check_bad": 0}
+
+
+def _gdn2_report(force=False):
+    n = _GDN2_STAT["slice"] + _GDN2_STAT["gather"] + _GDN2_STAT["direct"]
+    if force or (n and n % 2400 == 0):
+        print("[gdn2] prefill core calls: slice=%d gather=%d direct_out=%d checked=%d check_bad=%d" % (
+            _GDN2_STAT["slice"], _GDN2_STAT["gather"], _GDN2_STAT["direct"], _GDN2_STAT["checked"], _GDN2_STAT["check_bad"]), flush=True)
+
+
 def fi_chunk_gated_delta_rule(
     q: torch.Tensor,
     k: torch.Tensor,
@@ -178,10 +251,23 @@ def fi_chunk_gated_delta_rule(
     output_final_state: bool,
     cu_seqlens: torch.Tensor | None = None,
     use_qk_l2norm_in_kernel: bool = True,
+    output: torch.Tensor | None = None,
+    use_cp=None,       # [ptail] None -> quyet dinh goc (wrapper _gdn_graph / auto); True/False -> ep
+    ckpt=None,         # [ptail] (state_checkpoints fp32 [total,H,K,V], checkpoint_cu_starts int64 [R+1], every_n) -> FlashInfer ghi state
 ):
     from flashinfer.gdn_prefill import (
         chunk_gated_delta_rule as chunk_gated_delta_rule_fi,
     )
+    _extra = {}
+    if use_cp is not None:
+        _extra["use_cp"] = use_cp
+    elif _AIRACE_GDNCG and cu_seqlens is not None:
+        # [airace] eager chunk kernel: CP only for one sequence longer than VLLM_FIX_GDNCG_EAGER_CP_MIN
+        _cp = gdn_cudagraph.eager_use_cp(int(cu_seqlens.numel()) - 1, int(q.shape[-3]))
+        if _cp is not None:
+            _extra["use_cp"] = _cp
+    if ckpt is not None:
+        _extra["state_checkpoints"], _extra["checkpoint_cu_starts"], _extra["checkpoint_every_n_tokens"] = ckpt
 
     if use_qk_l2norm_in_kernel:
         q = l2norm_fwd(q)
@@ -206,6 +292,8 @@ def fi_chunk_gated_delta_rule(
         initial_state=fi_state,
         output_final_state=output_final_state,
         cu_seqlens=cu_seqlens,
+        output=output,   # [gdn2] write straight into the caller's buffer
+        **_extra,
     )
     # FlashInfer returns (output, state) when output_final_state=True,
     # or just output when output_final_state=False.
@@ -254,6 +342,9 @@ class ChunkGatedDeltaRule(CustomOp):
         chunk_offsets: torch.Tensor | None = None,
         use_qk_l2norm_in_kernel: bool = True,
         core_attn_out: torch.Tensor | None = None,
+        output_direct: torch.Tensor | None = None,
+        use_cp=None,
+        ckpt=None,
     ):
         o, final_state = fi_chunk_gated_delta_rule(
             q=q,
@@ -265,8 +356,11 @@ class ChunkGatedDeltaRule(CustomOp):
             output_final_state=output_final_state,
             cu_seqlens=cu_seqlens,
             use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
+            output=output_direct,
+            use_cp=use_cp,
+            ckpt=ckpt,
         )
-        if core_attn_out is not None:
+        if core_attn_out is not None and output_direct is None:
             o_flat = o.squeeze(0).reshape(-1)
             co_flat = core_attn_out.reshape(-1)
             co_flat[: o_flat.numel()].copy_(o_flat)
@@ -286,8 +380,9 @@ class ChunkGatedDeltaRule(CustomOp):
         chunk_offsets: torch.Tensor | None = None,
         use_qk_l2norm_in_kernel: bool = True,
         core_attn_out: torch.Tensor | None = None,
+        output_direct: torch.Tensor | None = None,
     ):
-        return fla_chunk_gated_delta_rule(
+        o, st = fla_chunk_gated_delta_rule(
             q=q,
             k=k,
             v=v,
@@ -301,6 +396,10 @@ class ChunkGatedDeltaRule(CustomOp):
             use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
             core_attn_out=core_attn_out,
         )
+        if output_direct is not None:   # [gdn2] fallback for non-FlashInfer backends
+            output_direct.copy_(o.squeeze(0))
+            o = output_direct.unsqueeze(0)
+        return o, st
 
     def forward_cutedsl(
         self,
@@ -316,6 +415,7 @@ class ChunkGatedDeltaRule(CustomOp):
         chunk_offsets: torch.Tensor | None = None,
         use_qk_l2norm_in_kernel: bool = True,
         core_attn_out: torch.Tensor | None = None,
+        output_direct: torch.Tensor | None = None,
     ):
         from vllm.model_executor.layers.mamba.ops.gdn_chunk_cutedsl import (
             chunk_gated_delta_rule_cutedsl,
@@ -343,6 +443,9 @@ class ChunkGatedDeltaRule(CustomOp):
         )
         if not output_final_state:
             final_state = None
+        if output_direct is not None:   # [gdn2] fallback for non-FlashInfer backends
+            output_direct.copy_(o.squeeze(0))
+            o = output_direct.unsqueeze(0)
         return o, final_state
 
 
@@ -895,7 +998,8 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
             and self.norm.weight.dtype in (torch.bfloat16, torch.float32)
         )
         if use_fused_gdn_decode:
-            core_attn_out = torch.zeros(
+            # [gdn2] empty instead of zeros: every real row is written by the core op, padded rows are zeroed there
+            core_attn_out = torch.empty(
                 (num_tokens, self.num_v_heads // self.tp_size, self.head_v_dim),
                 dtype=hidden_states.dtype,
                 device=hidden_states.device,
@@ -1241,7 +1345,12 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
             core_attn_out=core_attn_out,
         )
 
-    def _forward_core(
+    def _forward_core(self, mixed_qkv, b, a, core_attn_out):
+        if _AIRACE_GDNCG:  # [airace] CUDA graph for the GDN core on prefill / mixed steps (falls back to eager)
+            return gdn_cudagraph.forward_core(self, mixed_qkv, b, a, core_attn_out, self._forward_core_eager)
+        return self._forward_core_eager(mixed_qkv, b, a, core_attn_out)
+
+    def _forward_core_eager(
         self,
         mixed_qkv: torch.Tensor,
         b: torch.Tensor,
@@ -1302,8 +1411,29 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
         num_accepted_tokens = attn_metadata.num_accepted_tokens
 
         mixed_qkv = mixed_qkv[:num_actual_tokens]
-        b = b[:num_actual_tokens]
-        a = a[:num_actual_tokens]
+        _pure_spec = (spec_sequence_masks is not None and attn_metadata.num_prefills == 0 and attn_metadata.num_decodes == 0)
+        if _GDN_STRIDED and _pure_spec:
+            b = b[:num_actual_tokens]   # [gdnst] views of the packed ba projection; the strided kernel reads them in place
+            a = a[:num_actual_tokens]
+        else:
+            b = b[:num_actual_tokens].contiguous()   # [gdn2] (moved here from _forward_core_fused_norm: the GDNCG path gathers strided a/b)
+            a = a[:num_actual_tokens].contiguous()
+
+        # [gdn2] spec tokens lead the batch -> slices instead of gathers (host-side flag from the builder)
+        spec_first = spec_sequence_masks is not None and bool(getattr(attn_metadata, "spec_first", False))
+        ns = int(getattr(attn_metadata, "num_spec_tokens", 0)) if spec_first else 0
+        if (spec_first and _GDN2_CHECK and spec_token_indx is not None and attn_metadata.num_prefills > 0
+                and not torch.cuda.is_current_stream_capturing()):
+            _ok = (spec_token_indx.numel() == ns and non_spec_token_indx.numel() == num_actual_tokens - ns
+                   and bool(torch.equal(spec_token_indx.long(), torch.arange(ns, device=spec_token_indx.device)))
+                   and bool(torch.equal(non_spec_token_indx.long(), torch.arange(ns, num_actual_tokens, device=spec_token_indx.device))))
+            _GDN2_STAT["checked"] += 1
+            if not _ok:
+                _GDN2_STAT["check_bad"] += 1
+                print("[gdn2] CHECK FAILED: spec_first flag but indices are not a prefix split (ns=%d n=%d)" % (ns, num_actual_tokens), flush=True)
+                spec_first = False
+                ns = 0
+        direct = None
 
         # 1. Convolution sequence transformation
         conv_weights = self.conv1d.weight.view(
@@ -1316,11 +1446,18 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
                 a_spec = a
                 b_spec = b
                 mixed_qkv_non_spec = None
+            elif spec_first:
+                mixed_qkv_spec = mixed_qkv[:ns]
+                a_spec = a[:ns]
+                b_spec = b[:ns]
+                mixed_qkv_non_spec = mixed_qkv[ns:]
+                _GDN2_STAT["slice"] += 1
             else:
                 mixed_qkv_spec = mixed_qkv.index_select(0, spec_token_indx)
                 a_spec = a.index_select(0, spec_token_indx)
                 b_spec = b.index_select(0, spec_token_indx)
                 mixed_qkv_non_spec = mixed_qkv.index_select(0, non_spec_token_indx)
+                _GDN2_STAT["gather"] += 1
         else:
             mixed_qkv_spec = None
             mixed_qkv_non_spec = mixed_qkv
@@ -1348,6 +1485,7 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
         if attn_metadata.num_prefills > 0:
             assert mixed_qkv_non_spec is not None
             mixed_qkv_non_spec_T = mixed_qkv_non_spec.transpose(0, 1)
+            _pt_x_in_T = mixed_qkv_non_spec_T  # [ptail] conv INPUT (dim, tokens); causal_conv1d_fn is out-of-place
             # - "cache_indices" updates the conv_state cache in positions
             #   pointed to by "state_indices_tensor"
             mixed_qkv_non_spec = causal_conv1d_fn(
@@ -1377,7 +1515,13 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
         else:
             mixed_qkv_non_spec = None
 
-        query_spec, key_spec, value_spec = self.rearrange_mixed_qkv(mixed_qkv_spec)
+        if _GDN_STRIDED and _pure_spec and mixed_qkv_spec is not None:
+            # [gdnst] zero-copy views into the (in-place) conv output
+            query_spec, key_spec, value_spec = _gdn_strided.split_views(
+                mixed_qkv_spec, self.key_dim // self.tp_size, self.value_dim // self.tp_size,
+                self.num_k_heads // self.tp_size, self.head_k_dim, self.num_v_heads // self.tp_size, self.head_v_dim)
+        else:
+            query_spec, key_spec, value_spec = self.rearrange_mixed_qkv(mixed_qkv_spec)
 
         # Split mixed non-spec-decode+prefill to process independently
         split_non_spec = (
@@ -1391,7 +1535,10 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
             assert mixed_qkv_non_spec is not None, (
                 "mixed_qkv_non_spec must be provided for prefill path"
             )
-            if spec_sequence_masks is not None:
+            if spec_sequence_masks is not None and spec_first:
+                a_non_spec = a[ns:]
+                b_non_spec = b[ns:]
+            elif spec_sequence_masks is not None:
                 a_non_spec = a.index_select(0, non_spec_token_indx)
                 b_non_spec = b.index_select(0, non_spec_token_indx)
             else:
@@ -1442,7 +1589,7 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
         # 2.1: Process the multi-query part
         if spec_sequence_masks is not None:
             core_attn_out_spec, last_recurrent_state = (
-                fused_sigmoid_gating_delta_rule_update(
+                _gdn_spec_gating(
                     A_log=self.A_log,
                     a=a_spec,
                     b=b_spec,
@@ -1499,7 +1646,28 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
             assert prefill_state_indices is not None
             assert prefill_has_initial_state is not None
             initial_state = ssm_state[prefill_state_indices]
-            initial_state[~prefill_has_initial_state, ...] = 0
+            # [syncfix] boolean index_put (x[~mask] = 0) goes through nonzero() and
+            # forces a device sync in every GDN layer of every prefill step;
+            # masked_fill_ with a broadcast mask is sync-free and identical.
+            _keep = prefill_has_initial_state
+            if _keep.device != initial_state.device:
+                _keep = _keep.to(initial_state.device, non_blocking=True)
+            initial_state.masked_fill_(
+                (~_keep).view(-1, *([1] * (initial_state.dim() - 1))), 0
+            )
+            # [gdn2] the chunk kernel writes its output straight into the rows of core_attn_out it owns
+            if spec_sequence_masks is not None:
+                direct = core_attn_out[ns:num_actual_tokens] if spec_first else None
+            elif split_non_spec:
+                direct = core_attn_out[num_decode_tokens:num_actual_tokens]
+            else:
+                direct = core_attn_out[:num_actual_tokens]
+            if direct is not None:
+                _GDN2_STAT["direct"] += 1
+            _pt_plan = _ptail_plan(self, attn_metadata)
+            _pt_kw = {}
+            if _pt_plan is not None:
+                _pt_kw = _ptail_prepare(_pt_plan, ssm_state)
             (
                 core_attn_out_non_spec,
                 last_recurrent_state,
@@ -1515,16 +1683,30 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
                 chunk_indices=attn_metadata.chunk_indices,
                 chunk_offsets=attn_metadata.chunk_offsets,
                 use_qk_l2norm_in_kernel=False,
+                output_direct=direct,
+                **_pt_kw,
             )
+            if _pt_plan is not None:
+                _ptail_finish(
+                    self, _pt_plan, _pt_kw, ssm_state, conv_state,
+                    _pt_x_in_T[:, num_decode_tokens:] if split_non_spec else _pt_x_in_T,
+                    check_args=dict(q=query_non_spec, k=key_non_spec, v=value_non_spec, g=g_non_spec, beta=beta_non_spec,
+                                    initial_state=initial_state, cu_seqlens=attn_metadata.prefill_query_start_loc,
+                                    chunk_indices=attn_metadata.chunk_indices, chunk_offsets=attn_metadata.chunk_offsets),
+                    out=(core_attn_out_non_spec if direct is None else direct), fin=last_recurrent_state,
+                )
             # Init cache
             ssm_state[prefill_state_indices] = last_recurrent_state.to(ssm_state.dtype)
 
             if split_non_spec:
-                # Stitch the peeled decode outputs in front of the prefill
-                # outputs (decode-first order).
-                core_attn_out_non_spec = torch.cat(
-                    [core_attn_out_decode, core_attn_out_non_spec], dim=1
-                )
+                if direct is not None:
+                    core_attn_out[:num_decode_tokens].copy_(core_attn_out_decode.squeeze(0))
+                else:
+                    # Stitch the peeled decode outputs in front of the prefill
+                    # outputs (decode-first order).
+                    core_attn_out_non_spec = torch.cat(
+                        [core_attn_out_decode, core_attn_out_non_spec], dim=1
+                    )
         elif attn_metadata.num_decodes > 0:
             core_attn_out_non_spec, last_recurrent_state = (
                 fused_sigmoid_gating_delta_rule_update(
@@ -1549,7 +1731,10 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
             core_attn_out_non_spec, last_recurrent_state = None, None
 
         # 3. Merge core attention output
-        if spec_sequence_masks is not None and core_attn_out_non_spec is not None:
+        _gdn2_report()
+        if spec_sequence_masks is not None and core_attn_out_non_spec is not None and direct is not None:
+            core_attn_out[:ns].copy_(core_attn_out_spec.squeeze(0))   # [gdn2] prefill rows already in place
+        elif spec_sequence_masks is not None and core_attn_out_non_spec is not None:
             merged_out = torch.empty(
                 (1, num_actual_tokens, *core_attn_out_spec.shape[2:]),
                 dtype=core_attn_out_non_spec.dtype,
@@ -1560,7 +1745,7 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
             core_attn_out[:num_actual_tokens] = merged_out.squeeze(0)
         elif spec_sequence_masks is not None:
             core_attn_out[:num_actual_tokens] = core_attn_out_spec.squeeze(0)
-        else:
+        elif direct is None:
             core_attn_out[:num_actual_tokens] = core_attn_out_non_spec.squeeze(0)
 
     def _forward_core_decode_aiter(
@@ -1824,6 +2009,56 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
         x_shape = x.shape
         assert output_gate.shape == x_shape
         assert out.shape == x_shape
+        group_size = x_shape[-1] if self.norm.group_size is None else self.norm.group_size
+        w = self.norm.weight.contiguous()
+        bias = self.norm.bias
+        if x.dim() == 3 and group_size == x_shape[-1] and group_size & (group_size - 1) == 0 and group_size <= 32768:
+            # [gdn2] one grouped launch over (n, HV*V): the gate stays a strided view (row stride = width of mixed_qkvz)
+            # instead of being copied by reshape(-1, V). Same kernel, same per-(row, head) math. ROWS_PER_BLOCK is the
+            # value the original (n*HV rows) call would pick, otherwise the tile layout / reduction order differs.
+            hv = x_shape[-2]
+            n_cols = hv * group_size
+            try:
+                x_2d = x.view(-1, n_cols)
+                out_2d = out.view(-1, n_cols)
+                output_gate_2d = output_gate.view(-1, n_cols)
+            except RuntimeError:
+                x_2d = out_2d = output_gate_2d = None
+            if x_2d is not None:
+                wr = getattr(self, "_gdn2_w_rep", None)
+                if wr is None or wr[0] != w.data_ptr() or wr[1].numel() != n_cols:
+                    wr = (w.data_ptr(), w.repeat(hv).contiguous(), None if bias is None else bias.contiguous().repeat(hv))
+                    self._gdn2_w_rep = wr
+                from vllm.third_party.flash_linear_attention.ops.layernorm_guard import (
+                    calc_rows_per_block,
+                    layer_norm_fwd_kernel,
+                )
+                n_rows = x_2d.shape[0]
+                rpb = calc_rows_per_block(n_rows * hv, x.device)
+                rstd = torch.empty((hv * n_rows,), dtype=torch.float32, device=x.device)
+                grid = (triton.cdiv(n_rows, rpb), hv)
+                layer_norm_fwd_kernel[grid](
+                    x_2d,
+                    out_2d,
+                    wr[1],
+                    wr[2],
+                    output_gate_2d,
+                    None,
+                    rstd,
+                    x_2d.stride(0),
+                    out_2d.stride(0),
+                    output_gate_2d.stride(0),
+                    n_rows,
+                    group_size,
+                    self.norm.eps,
+                    BLOCK_N=group_size,
+                    ROWS_PER_BLOCK=rpb,
+                    NORM_BEFORE_GATE=self.norm.norm_before_gate,
+                    IS_RMS_NORM=True,
+                    num_warps=1,
+                    ACTIVATION=self.norm.activation,
+                )
+                return
         x_2d = x.reshape(-1, x_shape[-1])
         output_gate_2d = output_gate.reshape(-1, x_shape[-1])
         out_2d = out.reshape(-1, x_shape[-1])
@@ -1832,14 +2067,12 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
         assert out_2d.stride(-1) == 1
         layer_norm_fwd(
             x_2d,
-            self.norm.weight.contiguous(),
-            self.norm.bias,
+            w,
+            bias,
             self.norm.eps,
             z=output_gate_2d,
             out=out_2d,
-            group_size=(
-                x_shape[-1] if self.norm.group_size is None else self.norm.group_size
-            ),
+            group_size=group_size,
             norm_before_gate=self.norm.norm_before_gate,
             is_rms_norm=True,
             activation=self.norm.activation,
@@ -1875,18 +2108,123 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
                 attn_metadata=attn_metadata,
             )
             return
+        num_actual_tokens = attn_metadata.num_actual_tokens
+        if core_attn_out.shape[0] > num_actual_tokens:   # [gdn2] padded rows (core_attn_out is torch.empty)
+            core_attn_out[num_actual_tokens:].zero_()
         self._forward_core(
             mixed_qkv=mixed_qkv,
-            b=b.contiguous(),
-            a=a.contiguous(),
+            b=b,
+            a=a,
             core_attn_out=core_attn_out,
         )
-        num_actual_tokens = attn_metadata.num_actual_tokens
         self._rms_norm_gated_cuda(
             core_attn_out[:num_actual_tokens],
             output_gate[:num_actual_tokens],
             core_attn_out[:num_actual_tokens],
         )
+
+
+
+# --------------------------------------------------------------------------- [ptail]
+# Checkpoint state GDN tai vi tri T (boi cua 64 tinh tu dau chunk) cua chunk prefill cuoi: FlashInfer chunk_gated_delta_rule
+# non-CP voi state_checkpoints ghi dung state fp32 noi bo (bitwise voi run khong checkpoint - op-test ptail_ckpt_test.py),
+# roi copy bf16 vao slot "cow" cua nhom KV nay + conv state (3 token input truoc T). Scheduler (_ptail.py) dang ky prefix-cache.
+def _ptail_rt():
+    if not _AIRACE_PTAIL:
+        return None
+    from vllm.airace import ptail_rt as RT
+    return RT
+
+
+def _ptail_plan(layer, md):
+    RT = _ptail_rt()
+    if RT is None:
+        return None
+    tails = RT.STEP["tails"]
+    if not tails or not md.prefill_rows or md.prefill_query_start_loc_cpu is None:
+        return None
+    g = RT.LAYER_GROUP.get(layer.prefix)
+    if g is None:
+        return None
+    qsl = md.prefill_query_start_loc_cpu
+    R = len(md.prefill_rows)
+    lens = [int(qsl[i + 1]) - int(qsl[i]) for i in range(R)]
+    sel = []
+    row_req = RT.STEP["row_req"]
+    for p, row in enumerate(md.prefill_rows):
+        t = tails.get(row)
+        if t is None:
+            continue
+        off, cows = t
+        slot = cows[g] if g < len(cows) else None
+        if slot is None or off <= 0 or off >= lens[p] or off % RT.CHUNK:
+            RT.STEP["fulfilled"][row_req.get(row)] = False
+            RT.STAT["ck_skip_other"] += 1
+            continue
+        sel.append((p, int(off), int(slot), row))
+    if not sel:
+        return None
+    import math
+    n = 0
+    for _, off, _, _ in sel:
+        n = math.gcd(n, off)
+    counts = [ln // n for ln in lens]
+    total = sum(counts)
+    single_cp = (R == 1 and lens[0] > RT.CP_MIN)   # ban goc se dung CP (eager 1 sequence dai)
+    if single_cp and RT.CP_MODE == "skip":
+        for _, _, _, row in sel:
+            RT.STEP["fulfilled"][row_req.get(row)] = False
+        RT.STAT["ck_skip_cp"] += 1
+        return None
+    if total > RT.CKPT_MAX:
+        for _, _, _, row in sel:
+            RT.STEP["fulfilled"][row_req.get(row)] = False
+        RT.STAT["ck_skip_big"] += 1
+        return None
+    starts = [0]
+    for c in counts:
+        starts.append(starts[-1] + c)
+    return dict(sel=sel, n=n, counts=counts, starts=starts, total=total, qsl=qsl, single_cp=single_cp, R=R)
+
+
+def _ptail_prepare(plan, ssm_state):
+    RT = _ptail_rt()
+    buf = RT.ckpt_buf(plan["total"], tuple(ssm_state.shape[1:]), ssm_state.device)
+    cu_starts = torch.tensor(plan["starts"], dtype=torch.int64).to(ssm_state.device, non_blocking=True)
+    plan["buf"], plan["cu_starts"] = buf, cu_starts
+    return dict(use_cp=False, ckpt=(buf, cu_starts, plan["n"]))
+
+
+def _ptail_finish(layer, plan, kw, ssm_state, conv_state, x_in_T, check_args, out, fin):
+    RT = _ptail_rt()
+    buf, n, qsl = plan["buf"], plan["n"], plan["qsl"]
+    w1 = layer.conv1d.weight.size(2) - 1
+    row_req = RT.STEP["row_req"]
+    for p, off, slot, row in plan["sel"]:
+        r = plan["starts"][p] + off // n - 1
+        ssm_state[slot] = buf[r].to(ssm_state.dtype)
+        t_row = int(qsl[p]) + off
+        conv_state[slot, :, :w1].copy_(x_in_T[:, t_row - w1:t_row])
+        RT.STEP["fulfilled"][row_req.get(row)] = True
+    RT.STAT["ck_feature"] += 1
+    if RT.CHECK:
+        # so voi ban goc non-CP (khong checkpoint): output + state cuoi phai bitwise
+        o2, fin2 = layer.chunk_gated_delta_rule(
+            output_final_state=True, use_qk_l2norm_in_kernel=False, output_direct=None, use_cp=False, **check_args)
+        o1 = out if out.dim() == 3 else out.squeeze(0)
+        o2 = o2.squeeze(0)
+        n_o = int((o1.view(torch.int16) != o2.view(torch.int16)).sum())
+        n_s = int((fin.view(torch.int32) != fin2.view(torch.int32)).sum())
+        if n_o == 0 and n_s == 0:
+            RT.STAT["check_ok"] += 1
+        else:
+            RT.STAT["check_bad"] += 1
+            RT.STAT["check_bad_state"] += int(n_s > 0)
+            if RT.STAT["check_bad"] <= 5:
+                RT.log("CHECK KHAC: layer=%s o_mismatch=%d/%d fin_mismatch=%d/%d single_cp=%s n=%d counts=%s"
+                       % (layer.prefix, n_o, o1.numel(), n_s, fin.numel(), plan["single_cp"], n, plan["counts"]))
+        if (RT.STAT["check_ok"] + RT.STAT["check_bad"]) % 480 == 0:
+            RT.log("CHECK " + RT.stats())
 
 
 def qwen_gdn_attention_core(

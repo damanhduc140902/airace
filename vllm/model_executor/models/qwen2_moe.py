@@ -38,6 +38,8 @@ from vllm.compilation.decorators import support_torch_compile
 from vllm.config import CacheConfig, VllmConfig
 from vllm.distributed import get_pp_group, get_tensor_model_parallel_world_size
 from vllm.logger import init_logger
+from vllm.airace import FUSEMLP as _AIRACE_FUSEMLP
+from vllm.airace import fused_mlp
 from vllm.model_executor.layers.activation import SiluAndMul
 from vllm.model_executor.layers.attention import Attention
 from vllm.model_executor.layers.fused_moe import FusedMoEFactory
@@ -106,11 +108,16 @@ class Qwen2MoeMLP(nn.Module):
             )
         self.act_fn = SiluAndMul()
         self.expert_gate = expert_gate
+        if _AIRACE_FUSEMLP:  # [airace] fused silu*up + fp8 quant -> DeepGEMM for the down_proj
+            fused_mlp.register(self)
 
     def forward(self, x):
         gate_up, _ = self.gate_up_proj(x)
-        out = self.act_fn(gate_up)
-        out, _ = self.down_proj(out)
+        if _AIRACE_FUSEMLP and self.expert_gate is None:
+            out = fused_mlp.down(gate_up, self)
+        else:
+            out = self.act_fn(gate_up)
+            out, _ = self.down_proj(out)
 
         if self.expert_gate is not None:
             out = F.sigmoid(self.expert_gate(x)[0]) * out

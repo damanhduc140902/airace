@@ -3,6 +3,7 @@
 import torch
 
 from vllm.triton_utils import tl, tldevice, triton
+from vllm.airace.asd import ASD  # [airace]
 from vllm.v1.worker.gpu.sample.gumbel import gumbel_block_argmax, tl_rand32
 
 
@@ -223,6 +224,7 @@ def _compute_local_logits_stats_kernel(
     num_speculative_steps,
     BLOCK_SIZE: tl.constexpr,
     HAS_DRAFT_LOGITS: tl.constexpr,
+    TRACE_ARGMAX: tl.constexpr,
 ):
     logit_idx = tl.program_id(0).to(tl.int64)
     draft_step_idx = tl.load(expanded_local_pos_ptr + logit_idx)
@@ -265,6 +267,14 @@ def _compute_local_logits_stats_kernel(
             other=float("-inf"),
         ).to(tl.float32)
         target_max, target_sumexp = _compute_max_and_sumexp(target_logits)
+        if TRACE_ARGMAX:  # [airace] real argmax for the trace (stock only stores it for greedy requests)
+            _amv, _ami = tl.max(target_logits, axis=0, return_indices=True)
+            tl.store(
+                target_local_argmax_ptr
+                + logit_idx * target_local_argmax_stride
+                + block_idx,
+                block_idx * BLOCK_SIZE + _ami,
+            )
         tl.store(
             target_local_max_ptr + logit_idx * target_local_max_stride + block_idx,
             target_max,
@@ -482,61 +492,78 @@ def _compute_local_residual_mass_kernel(
 
 @triton.jit
 def _rejection_kernel(
-    # [num_reqs, num_speculative_steps + 1]
     sampled_ptr,
     sampled_stride,
-    # [num_reqs]
     rejected_steps_ptr,
-    # [num_reqs]
     target_rejected_logsumexp_ptr,
-    # [num_reqs]
     draft_rejected_logsumexp_ptr,
-    # [num_logits, V]
     target_logits_ptr,
     target_logits_stride,
-    # [num_logits, num_blocks]
     target_local_argmax_ptr,
     target_local_argmax_stride,
-    # [num_logits, num_blocks]
     target_local_max_ptr,
     target_local_max_stride,
-    # [num_logits, num_blocks]
     target_local_sumexp_ptr,
     target_local_sumexp_stride,
-    # [num_logits]
     draft_sampled_ptr,
-    # [max_num_reqs, num_speculative_steps, V]
     draft_logits_ptr,
     draft_logits_stride_0,
     draft_logits_stride_1,
-    # [num_logits, num_blocks]
     draft_local_max_ptr,
     draft_local_max_stride,
-    # [num_logits, num_blocks]
     draft_local_sumexp_ptr,
     draft_local_sumexp_stride,
-    # [num_reqs + 1]
     cu_num_logits_ptr,
-    # [num_reqs]
     idx_mapping_ptr,
-    # [max_num_reqs]
     temp_ptr,
-    # [max_num_reqs]
     seed_ptr,
-    # [num_logits]
     pos_ptr,
-    # [num_speculative_steps]
     synthetic_conditional_rates_ptr,
-    # [num_logits]
     cumulative_log_p_ptr,
-    # [num_logits, num_blocks]
     local_residual_mass_ptr,
     local_residual_mass_stride,
     vocab_num_blocks,
+    # ---------------- [airace] ASD (vllm/airace/asd.py) ----------------
+    asd_state_ptr,
+    asd_stat_ptr,
+    asd_fstat_ptr,
+    posteos_ptr,
+    post_b,
+    post_g,
+    post_m,
+    trace_ptr,
+    trace_cnt_ptr,
+    trace_max,
+    trace_rec,
+    trace_step,   # float: Triton chuyen biet hoa doi so int == 1 thanh hang Python -> .to() se loi
+    asd_refill,
+    asd_free_eps,
+    asd_b,
+    asd_g,
+    asd_rmax,
+    asd_m,
+    fly_w1,
+    fly_logptop,
+    fly_rmax,
+    fly_charge,
+    mars_lo,
+    mars_hi,
+    mars_glo,
+    mars_ghi,
     PADDED_VOCAB_NUM_BLOCKS: tl.constexpr,
     HAS_DRAFT_LOGITS: tl.constexpr,
     SYNTHETIC_MODE: tl.constexpr,
     USE_BLOCK_VERIFICATION: tl.constexpr,
+    ASD_ON: tl.constexpr,
+    ASD_GREEDY: tl.constexpr,
+    ASD_NLL: tl.constexpr,
+    FLY_ON: tl.constexpr,
+    FLY_TAIL: tl.constexpr,
+    MARS_ON: tl.constexpr,
+    POSTEOS_ON: tl.constexpr,
+    FREE_ON: tl.constexpr,
+    REFILL_ON: tl.constexpr,
+    TRACE_ON: tl.constexpr,
 ):
     req_idx = tl.program_id(0)
     req_state_idx = tl.load(idx_mapping_ptr + req_idx).to(tl.int64)
@@ -551,6 +578,31 @@ def _rejection_kernel(
     target_lse = 0.0
     draft_lse = 0.0
     verifying = True
+
+    asd_spent = tl.load(asd_state_ptr + req_state_idx).to(tl.float32)
+    # Vung sau EOS: request da phat <|im_end|>/<|endoftext|> nhung bench (ignore_eos) van ep sinh tiep.
+    # Van ban do khong ai doc (GPQA dung o EOS) nen o day dung bo tham so noi long rieng.
+    eff_b = asd_b
+    eff_g = asd_g
+    eff_m = asd_m
+    if POSTEOS_ON:
+        _pe = tl.load(posteos_ptr + req_state_idx)
+        eff_b = tl.where(_pe > 0, post_b, asd_b)
+        eff_g = tl.where(_pe > 0, post_g, asd_g)
+        eff_m = tl.where(_pe > 0, post_m, asd_m)
+    asd_cost = 0.0
+    asd_nexc = 0
+    asd_nblk = 0
+    asd_nfly = 0
+    asd_nscan = tl.zeros((), tl.int64)
+    pending = tl.zeros((), tl.int64)
+    pend_cost = 0.0
+    scanning = True
+    trace_slot = 0
+    if TRACE_ON:
+        _slot = tl.atomic_add(trace_cnt_ptr, 1)
+        trace_slot = tl.where(_slot < trace_max, _slot, -1).to(tl.int64)
+
     for i in range(num_draft_tokens):
         logit_idx = start_idx + i
         draft_sampled = tl.load(draft_sampled_ptr + logit_idx + 1).to(tl.int64)
@@ -563,14 +615,13 @@ def _rejection_kernel(
             # stores the target argmax upon first rejection, so it rejects the
             # placeholder via `accepted` instead.
             verifying &= is_valid_draft
+            scanning &= is_valid_draft
 
-        if verifying:
-            pos = tl.load(pos_ptr + logit_idx)
-            u = tl_rand32(seed, pos, includes_zero=False)
-            if is_greedy:
+        if is_greedy:
+            if verifying:
+                pos = tl.load(pos_ptr + logit_idx)
+                u = tl_rand32(seed, pos, includes_zero=False)
                 # Greedy sampling. Accept IFF draft matches target argmax.
-                # NOTE: Target argmax is stored directly so that resampling
-                # can be skipped upon rejection.
                 target_argmax = _compute_global_target_argmax(
                     target_local_max_ptr,
                     target_local_max_stride,
@@ -586,13 +637,30 @@ def _rejection_kernel(
                 else:
                     accepted = target_argmax == draft_sampled
                 accepted &= is_valid_draft
+                if ASD_GREEDY:
+                    _blk = tl.arange(0, PADDED_VOCAB_NUM_BLOCKS)
+                    _lm = tl.load(target_local_max_ptr + logit_idx * target_local_max_stride + _blk,
+                                  mask=_blk < vocab_num_blocks, other=float("-inf"))
+                    _tmax = tl.max(_lm, axis=0)
+                    _tx = tl.load(target_logits_ptr + logit_idx * target_logits_stride + draft_sampled).to(tl.float32)
+                    _regret = _tmax - _tx
+                    _qi = (num_draft_tokens - i).to(tl.float32)
+                    _gate = (accepted.to(tl.int32) == 0) & is_valid_draft & (_regret <= asd_g * _qi) & (_regret <= asd_rmax) & (asd_nexc < asd_m)
+                    _ok = _gate & (asd_spent + asd_cost + _regret <= asd_b)
+                    asd_nblk += (_gate & (_ok.to(tl.int32) == 0)).to(tl.int32)
+                    asd_cost += tl.where(_ok, _regret, 0.0)
+                    asd_nexc += _ok.to(tl.int32)
+                    accepted = accepted | _ok
                 verifying = accepted
                 accepted_length += accepted
                 tl.store(
                     sampled_ptr + req_idx * sampled_stride + i,
                     draft_sampled if accepted else target_argmax,
                 )
-            elif USE_BLOCK_VERIFICATION:
+        elif USE_BLOCK_VERIFICATION:
+            if verifying:
+                pos = tl.load(pos_ptr + logit_idx)
+                u = tl_rand32(seed, pos, includes_zero=False)
                 # Block verification (Sun et al., 2024): https://arxiv.org/abs/2403.10444
                 prefix_joint_ratio = tl.exp(
                     tl.load(cumulative_log_p_ptr + logit_idx).to(tl.float32)
@@ -625,9 +693,14 @@ def _rejection_kernel(
                     h = prefix_joint_ratio
                 accepted_length = tl.where(u <= h, i + 1, accepted_length)
                 tl.store(sampled_ptr + req_idx * sampled_stride + i, draft_sampled)
-            else:
+        else:
+            if scanning:
+                asd_nscan += 1
+                live = verifying
+                pos = tl.load(pos_ptr + logit_idx)
+                u = tl_rand32(seed, pos, includes_zero=False)
                 # Speculative decoding (Leviathan et al., 2023): https://arxiv.org/abs/2211.17192
-                target_logprob, draft_logprob, target_lse, draft_lse = (
+                target_logprob, draft_logprob, target_lse_i, draft_lse_i = (
                     _compute_global_logprobs_and_logsumexp(
                         draft_sampled,
                         True,  # mask
@@ -653,6 +726,8 @@ def _rejection_kernel(
                         HAS_DRAFT_LOGITS,
                     )
                 )
+                target_lse = tl.where(live, target_lse_i, target_lse)
+                draft_lse = tl.where(live, draft_lse_i, draft_lse)
                 if SYNTHETIC_MODE:
                     rate = tl.load(synthetic_conditional_rates_ptr + i)
                     accepted = u < rate
@@ -660,9 +735,154 @@ def _rejection_kernel(
                     # Probability ratio test: p(x) > u * q(x)
                     # Equivalent log form: log_p(x) > log(u) + log_q(x)
                     accepted = target_logprob > tl.log(u) + draft_logprob
-                verifying = accepted
-                accepted_length += accepted
-                tl.store(sampled_ptr + req_idx * sampled_stride + i, draft_sampled)
+                base_acc = accepted
+
+                if ASD_ON or TRACE_ON:
+                    _blk = tl.arange(0, PADDED_VOCAB_NUM_BLOCKS)
+                    _lm = tl.load(target_local_max_ptr + logit_idx * target_local_max_stride + _blk,
+                                  mask=_blk < vocab_num_blocks, other=float("-inf"))
+                    _tmax = tl.max(_lm, axis=0)
+                    _logp1 = _tmax - target_lse_i
+                else:
+                    _logp1 = 0.0
+
+                if ASD_ON:
+                    if ASD_NLL:
+                        _regret = -target_logprob
+                    else:
+                        _regret = _logp1 - target_logprob
+                    _qi = (num_draft_tokens - i).to(tl.float32)
+                    _g = eff_g
+                    if MARS_ON:
+                        _p1 = tl.exp(_logp1)
+                        _g = tl.where(_p1 <= mars_lo, eff_g * mars_ghi,
+                                      tl.where(_p1 >= mars_hi, eff_g * mars_glo, eff_g))
+                    _gate = live & (base_acc.to(tl.int32) == 0) & (_regret <= _g * _qi) & (_regret <= asd_rmax) & (asd_nexc < eff_m)
+                    _ok = _gate & (asd_spent + asd_cost + pend_cost + _regret <= eff_b)
+                    asd_nblk += (_gate & (_ok.to(tl.int32) == 0)).to(tl.int32)
+                    _exc_cost = tl.where(_ok, _regret, 0.0)
+                    if FREE_ON:
+                        _ok_m = _ok & (_regret > asd_free_eps)   # chi exception "dat" moi an suat M
+                    else:
+                        _ok_m = _ok
+                    acc2 = base_acc | _ok
+
+                    if FLY_ON:
+                        _fly_cost = _regret * fly_charge
+                        _fgate = (live & (acc2.to(tl.int32) == 0) & (_logp1 <= fly_logptop)
+                                  & (_regret <= fly_rmax) & (asd_nexc < eff_m) & (pending == 0))
+                        _fok = _fgate & (asd_spent + asd_cost + pend_cost + _fly_cost <= eff_b)
+                        asd_nblk += (_fgate & (_fok.to(tl.int32) == 0)).to(tl.int32)
+
+                        _open = pending > 0
+                        _add_commit = live & acc2 & (_open.to(tl.int32) == 0)
+                        _add_pend = live & acc2 & _open
+                        _roll = live & (acc2.to(tl.int32) == 0) & _open
+                        _start = live & (acc2.to(tl.int32) == 0) & (_open.to(tl.int32) == 0) & _fok
+                        _stop = live & (acc2.to(tl.int32) == 0) & (_open.to(tl.int32) == 0) & (_fok.to(tl.int32) == 0)
+
+                        accepted_length += _add_commit.to(tl.int64)
+                        asd_cost += tl.where(_add_commit, _exc_cost, 0.0)
+                        asd_nexc += (_add_commit & _ok_m).to(tl.int32)
+                        asd_nexc += (_add_pend & _ok_m).to(tl.int32)
+                        asd_nexc += _start.to(tl.int32)
+                        asd_nfly += _start.to(tl.int32)
+                        pend_cost = tl.where(_add_pend, pend_cost + _exc_cost,
+                                             tl.where(_start, _fly_cost,
+                                                      tl.where(_roll, 0.0, pend_cost)))
+                        pending = tl.where(_add_pend, pending + 1,
+                                           tl.where(_start, 1,
+                                                    tl.where(_roll, 0, pending)))
+                        _filled = pending >= fly_w1
+                        accepted_length += tl.where(_filled, pending, 0)
+                        asd_cost += tl.where(_filled, pend_cost, 0.0)
+                        pending = tl.where(_filled, 0, pending)
+                        pend_cost = tl.where(_filled, 0.0, pend_cost)
+                        verifying = verifying & (_roll.to(tl.int32) == 0) & (_stop.to(tl.int32) == 0)
+                    else:
+                        _accL = live & acc2
+                        accepted_length += _accL.to(tl.int64)
+                        asd_cost += tl.where(_accL, _exc_cost, 0.0)
+                        asd_nexc += (_accL & _ok_m).to(tl.int32)
+                        verifying = _accL
+                else:
+                    _accL = live & base_acc
+                    accepted_length += _accL.to(tl.int64)
+                    verifying = _accL
+
+                if not TRACE_ON:
+                    scanning = verifying | (pending > 0)
+
+                tl.store(sampled_ptr + req_idx * sampled_stride + i, draft_sampled, mask=live)
+
+                if TRACE_ON:
+                    if trace_slot >= 0:
+                        _targmax = _compute_global_target_argmax(
+                            target_local_max_ptr,
+                            target_local_max_stride,
+                            target_local_argmax_ptr,
+                            target_local_argmax_stride,
+                            logit_idx,
+                            vocab_num_blocks,
+                            PADDED_VOCAB_NUM_BLOCKS,
+                        )
+                        _tb = trace_ptr + trace_slot * trace_rec + 6 + i * 6
+                        tl.store(_tb + 0, draft_sampled.to(tl.float32))
+                        tl.store(_tb + 1, _targmax.to(tl.float32))
+                        tl.store(_tb + 2, target_logprob)
+                        tl.store(_tb + 3, _logp1)
+                        tl.store(_tb + 4, u)
+                        tl.store(_tb + 5, base_acc.to(tl.float32))
+
+    if FLY_ON:
+        if FLY_TAIL:
+            accepted_length += pending
+            asd_cost += pend_cost
+
+    if FLY_ON or TRACE_ON:
+        # accepted_length co the nho hon vi tri quet cuoi -> lay lai lse dung o vi tri bi tu choi.
+        if (not USE_BLOCK_VERIFICATION) and (not is_greedy) and accepted_length < num_draft_tokens:
+            target_lse = _compute_global_logsumexp(
+                target_local_max_ptr,
+                target_local_max_stride,
+                target_local_sumexp_ptr,
+                target_local_sumexp_stride,
+                start_idx + accepted_length,
+                vocab_num_blocks,
+                PADDED_VOCAB_NUM_BLOCKS,
+            )
+            if HAS_DRAFT_LOGITS:
+                draft_lse = _compute_global_logsumexp(
+                    draft_local_max_ptr,
+                    draft_local_max_stride,
+                    draft_local_sumexp_ptr,
+                    draft_local_sumexp_stride,
+                    start_idx + accepted_length,
+                    vocab_num_blocks,
+                    PADDED_VOCAB_NUM_BLOCKS,
+                )
+
+    asd_new = asd_spent + asd_cost
+    if REFILL_ON:
+        asd_new = tl.maximum(asd_new - asd_refill * accepted_length.to(tl.float32), 0.0)
+    if ASD_ON or ASD_GREEDY:
+        tl.store(asd_state_ptr + req_state_idx, asd_new)
+        tl.atomic_add(asd_stat_ptr + 0, asd_nexc)
+        tl.atomic_add(asd_stat_ptr + 1, accepted_length.to(tl.int32))
+        tl.atomic_add(asd_stat_ptr + 2, num_draft_tokens.to(tl.int32))
+        tl.atomic_add(asd_stat_ptr + 3, asd_nblk)
+        tl.atomic_add(asd_stat_ptr + 4, 1)
+        tl.atomic_add(asd_stat_ptr + 5, asd_nfly)
+        tl.atomic_add(asd_fstat_ptr, asd_cost)
+    if TRACE_ON:
+        if trace_slot >= 0:
+            _hb = trace_ptr + trace_slot * trace_rec
+            tl.store(_hb + 0, req_state_idx.to(tl.float32))
+            tl.store(_hb + 1, tl.where(is_greedy, 0.0, asd_nscan.to(tl.float32)))
+            tl.store(_hb + 2, accepted_length.to(tl.float32))
+            tl.store(_hb + 3, asd_spent)
+            tl.store(_hb + 4, asd_new)
+            tl.store(_hb + 5, trace_step)
 
     tl.store(rejected_steps_ptr + req_idx, accepted_length)
     if USE_BLOCK_VERIFICATION and not is_greedy and accepted_length < num_draft_tokens:
@@ -946,6 +1166,7 @@ def rejection_sample(
     use_fp64: bool = False,
     use_block_verification: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
+    ASD.prepare(temperature, num_speculative_steps)  # [airace] ledger / counters for the ASD rule
     assert target_logits.ndim == 2 and target_logits.stride(-1) == 1
     assert draft_logits is None or (
         draft_logits.ndim == 3 and draft_logits.stride(-1) == 1
@@ -1005,6 +1226,7 @@ def rejection_sample(
         num_speculative_steps,
         BLOCK_SIZE=VOCAB_BLOCK_SIZE,
         HAS_DRAFT_LOGITS=has_draft_logits,
+        TRACE_ARGMAX=ASD.trace_on,
     )
 
     # Precompute the running joint ratio and residual mass for block
@@ -1124,10 +1346,47 @@ def rejection_sample(
         local_residual_mass,
         local_residual_mass.stride(0) if local_residual_mass is not None else 0,
         vocab_num_blocks,
+        # [airace] ASD ledger / knobs (constexpr flags below turn the extra code off when unused)
+        ASD.state,
+        ASD.stat,
+        ASD.fstat,
+        ASD.posteos,
+        ASD.pe_b,
+        ASD.pe_g,
+        ASD.pe_m,
+        ASD.trace,
+        ASD.trace_cnt,
+        ASD.trace_max,
+        ASD.trace_rec,
+        float(ASD.calls),
+        ASD.refill,
+        ASD.free_eps,
+        ASD.B,
+        ASD.G,
+        ASD.RMAX,
+        ASD.M,
+        ASD.fly_w1,
+        ASD.fly_logptop,
+        ASD.fly_rmax,
+        ASD.fly_charge,
+        ASD.mars_lo,
+        ASD.mars_hi,
+        ASD.mars_glo,
+        ASD.mars_ghi,
         PADDED_VOCAB_NUM_BLOCKS=padded_vocab_num_blocks,
         HAS_DRAFT_LOGITS=has_draft_logits,
         SYNTHETIC_MODE=synthetic_conditional_rates is not None,
         USE_BLOCK_VERIFICATION=use_block_verification,
+        ASD_ON=ASD.on,
+        ASD_GREEDY=ASD.greedy,
+        ASD_NLL=ASD.nll,
+        FLY_ON=ASD.fly,
+        FLY_TAIL=ASD.fly_tail,
+        MARS_ON=ASD.mars,
+        POSTEOS_ON=ASD.posteos_on,
+        FREE_ON=ASD.free_on,
+        REFILL_ON=ASD.refill_on,
+        TRACE_ON=ASD.trace_on,
         num_warps=1,
     )
 

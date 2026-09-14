@@ -7,6 +7,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from vllm.airace import PTAIL as _AIRACE_PTAIL
+from vllm.airace import ptail
 from vllm.config import VllmConfig
 from vllm.config.compilation import CUDAGraphMode
 from vllm.triton_utils import tl, triton
@@ -216,6 +218,8 @@ class MambaHybridModelState(DefaultModelState):
         kv_cache_config: KVCacheConfig,
         for_capture: bool = False,
     ) -> dict[str, Any]:
+        if _AIRACE_PTAIL:  # [airace] ptail: rows of this batch that checkpoint their GDN state at T
+            ptail.prepare_attn_tails(self, input_batch, kv_cache_config, for_capture)
         if cudagraph_mode == CUDAGraphMode.FULL:
             num_reqs = input_batch.num_reqs_after_padding
             num_tokens = input_batch.num_tokens_after_padding

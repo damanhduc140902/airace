@@ -1,0 +1,69 @@
+airace — Qwen3.8-27B-FP8 serving stack, team MOE, Viettel AI Race 2026
+Copyright 2026 the airace contributors
+
+This product includes software developed by the vLLM project
+(https://github.com/vllm-project/vllm), licensed under the Apache License 2.0.
+This repository is a fork of vLLM v0.28.0.
+
+--------------------------------------------------------------------------------
+Files added by this project (Apache-2.0, same as upstream)
+--------------------------------------------------------------------------------
+  vllm/airace/**                     engine-side additions, one module per technique
+  airace/**                          proxy, scripts, tools, configs, documentation
+  docker/Dockerfile.airace           overlay image used for the measurements
+
+--------------------------------------------------------------------------------
+Upstream files modified by this project
+--------------------------------------------------------------------------------
+Every change is marked with the string "[airace]" in the source and listed in
+airace/docs/CHANGES.md.
+
+  cmake/external_projects/vllm_flash_attn.cmake
+  setup.py
+  vllm/distributed/kv_transfer/kv_connector/v1/offloading/scheduler.py
+  vllm/model_executor/layers/logits_processor.py
+  vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
+  vllm/model_executor/layers/quantization/fp8.py
+  vllm/model_executor/layers/quantization/utils/fp8_utils.py
+  vllm/model_executor/models/qwen2_moe.py
+  vllm/utils/torch_utils.py
+  vllm/v1/attention/backends/flash_attn.py
+  vllm/v1/attention/backends/gdn_attn.py
+  vllm/v1/core/block_pool.py
+  vllm/v1/core/kv_cache_manager.py
+  vllm/v1/core/sched/output.py
+  vllm/v1/core/sched/scheduler.py
+  vllm/v1/engine/core.py
+  vllm/v1/worker/gpu/mm/rope.py
+  vllm/v1/worker/gpu/model_runner.py
+  vllm/v1/worker/gpu/model_states/mamba_hybrid.py
+  vllm/v1/worker/gpu/sample/sampler.py
+  vllm/v1/worker/gpu/spec_decode/dflash/speculator.py
+  vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
+  vllm/v1/worker/gpu/warmup.py
+  vllm/v1/worker/utils.py
+
+--------------------------------------------------------------------------------
+Third-party components vendored in third_party/
+--------------------------------------------------------------------------------
+  vllm-flash-attn/        Fork of https://github.com/vllm-project/flash-attention
+                          (BSD-3-Clause; see third_party/vllm-flash-attn/LICENSE),
+                          at the commit pinned by vLLM v0.28.0, plus the D9 changes
+                          recorded in third_party/vllm-flash-attn/AIRACE_d9.diff.
+                          Includes NVIDIA CUTLASS as a submodule (BSD-3-Clause).
+
+  humming-kernels-patch/  Four modified headers of the `humming-kernels` package
+                          that ships inside the vLLM image. Distributed here as
+                          modifications only; the package itself is not included.
+
+  deepgemm-k2/            One modified DeepGEMM kernel header
+                          (https://github.com/deepseek-ai/DeepGEMM, MIT), used only
+                          when VLLM_FIX_K2=1.
+
+--------------------------------------------------------------------------------
+Models and data (not distributed here)
+--------------------------------------------------------------------------------
+  Qwen/Qwen3.8-27B-FP8            target model, used unmodified
+  z-lab/Qwen3.8-27B-DFlash2       speculative drafter, used unmodified
+  Qwen/Qwen2.5-0.5B-Instruct      proxy scorer, used unmodified (first layers only)
+  semianalysis_cc_traces_weka_062126   benchmark traces, shipped with aiperf

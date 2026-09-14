@@ -21,7 +21,12 @@ from vllm.v1.worker.gpu.dp_utils import dispatch_cg_and_sync_dp
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
 from vllm.v1.worker.gpu.model_states.interface import ModelState
 from vllm.v1.worker.gpu.spec_decode.dflash.cudagraph import DFlashCudaGraphManager
+from vllm.airace import DRAFT_W4 as _AIRACE_DRAFT_W4
+from vllm.airace import LMHEAD_W4 as _AIRACE_LMHEAD_W4
+from vllm.airace import humming, ngram
 from vllm.v1.worker.gpu.spec_decode.dflash.utils import load_dflash_model
+
+_AIRACE_NGRAM = ngram.enabled()
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
 from vllm.v1.worker.gpu.spec_decode.utils import get_parallel_drafting_token_id
 from vllm.v1.worker.utils import AttentionGroup
@@ -159,7 +164,12 @@ class DFlashSpeculator(DraftModelSpeculator):
         target_model: nn.Module,
         target_attn_layer_names: set[str],
     ) -> nn.Module:
-        return load_dflash_model(target_model, self.vllm_config)
+        model = load_dflash_model(target_model, self.vllm_config)
+        if _AIRACE_LMHEAD_W4:  # [airace] int4 lm_head copy for the drafter's candidate top-k
+            humming.wrap_drafter_candidate_head(model)
+        if _AIRACE_DRAFT_W4:  # [airace] int4 linears inside the drafter (draft only; verifier unchanged)
+            humming.convert_drafter(model)
+        return model
 
     def set_attn(
         self,
@@ -467,6 +477,8 @@ class DFlashSpeculator(DraftModelSpeculator):
                 cudagraph_runtime_mode=batch_desc.cg_mode,
             )
 
+        if _AIRACE_NGRAM and not dummy_run:  # [airace] n-gram draft overlay (lossless)
+            ngram.override(self, input_batch, getattr(self, "req_states", None))
         return self.draft_tokens[:num_reqs]
 
 
