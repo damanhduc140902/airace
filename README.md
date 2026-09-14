@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/ERS-0.2327%20%E2%86%92%200.8727-success.svg" alt="ERS 0.2327 to 0.8727">
 </p>
 
-[Overview](#overview) | [Quick Start](#quick-start) | [Serving Console](#serving-console) | [How It Works](#how-it-works) | [Results](#results) | [Documentation](#documentation)
+[Overview](#overview) | [Quick Start](#quick-start) | [Serving Console](#serving-console) | [How It Works](#how-it-works) | [Results](#results) | [Documentation](#documentation) | [Blog](https://www.linkedin.com/pulse/draft/preview/7505112105193250816)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="airace/docs/assets/airace-architecture-dark.svg">
