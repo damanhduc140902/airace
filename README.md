@@ -150,16 +150,18 @@ Measured with the organizers' command: concurrency 20, 900 seconds, one H200.
 | | Stock vLLM v0.28 | **airace** | |
 |---|---:|---:|---:|
 | **Score (ERS)** | 0.2327 | **0.8727** | **3.75×** |
-| Requests served in 900 s | 138 | **507** | +268 % |
+| Requests served in 900 s | 138 | **507** | +267 % |
 | Time to first token, p50 | 927 ms | **204 ms** | −78 % |
-| Time per output token, p50 | 31.0 ms | **3.24 ms** | −89 % |
-| Requests that scored zero | 59 | **2** | |
-| Tokens per forward pass | 1.00 | **4.73** | 4.7× |
+| Time per output token, p50 | 31.0 ms | **3.24 ms** | −90 % |
+| Requests that scored zero | 59 | **0** | |
+| Tokens per forward pass | 1.00 | **4.74** | 4.7× |
 | Errors and preemptions | 0 | 0 | |
 
 That run is committed at [`airace/results/repo-run/ers.json`](airace/results/repo-run/ers.json) and was
 produced by the scripts above. Repeating the same configuration moves the score by about ±0.004, so any
-difference smaller than that is noise rather than a result.
+difference smaller than that is noise rather than a result. Nothing errored, nothing was cancelled and
+nothing was preempted; of the 507 requests, one was over the 2000 ms first-token ceiling and one over the
+50 ms per-token ceiling, and those two components are the only places the score went to nothing.
 
 Three findings shaped everything else, and they are the parts worth borrowing:
 

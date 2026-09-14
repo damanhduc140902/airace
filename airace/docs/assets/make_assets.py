@@ -106,7 +106,7 @@ def architecture(c):
         "BM25 refill for late questions.",
     ], c, title_color=c["bad"], mono_first=True))
 
-    p.append(arrow(632, 146, 700, c, "-62%", "110,906 -> 41,923 tokens"))
+    p.append(arrow(632, 146, 700, c, "-62%", "111,766 -> 42,100 tokens"))
 
     # engine
     p.append(f'<rect x="708" y="92" width="498" height="404" rx="14" fill="{c["panel"]}" stroke="{c["line"]}"/>')
@@ -143,7 +143,7 @@ def architecture(c):
     # return arrow
     p.append(f'<path d="M708 520 H 140 v -300" fill="none" stroke="{c["good"]}" stroke-width="2" stroke-dasharray="5 4"/>')
     p.append(f'<path d="M140 212 l-5 10 h10 z" fill="{c["good"]}"/>')
-    p.append(f'<text x="424" y="542" text-anchor="middle" font-size="12.5" font-family="{MONO}" fill="{c["good"]}">streamed tokens &#183; 4.73 tokens per forward step</text>')
+    p.append(f'<text x="424" y="542" text-anchor="middle" font-size="12.5" font-family="{MONO}" fill="{c["good"]}">streamed tokens &#183; 4.74 tokens per forward step</text>')
 
     # proxy note
     p.append(f'<text x="324" y="372" font-size="12" fill="{c["dim"]}">Cutting the prompt is worth three times</text>')

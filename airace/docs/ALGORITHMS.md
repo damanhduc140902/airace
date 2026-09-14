@@ -70,8 +70,10 @@ the engine needs no patch and the scorer can be swapped or disabled independentl
 
 From the same base configuration it is worth **+23.32 ERS points**, three times the combined **+7.32** of
 all our scheduler and offload work, because the mechanisms differ in kind: CPU KV offload *adds capacity*
-(143 GiB of host memory, paid for in PCIe bandwidth) while pruning *reduces demand*, cutting the prompt
-from 110,906 to 66,013 tokens and therefore improving prefill, the per-step KV read and the queue at once.
+(143 GiB of host memory, paid for in PCIe bandwidth) while pruning *reduces demand*, and therefore
+improves prefill, the per-step KV read and the queue at once. In the run committed under
+`airace/results/repo-run/`, clients sent a mean of 111,766 tokens per request while the engine prefilled
+22,296,271 tokens over 529 requests, i.e. about 42,100 each: a 62 % cut in what the GPU has to touch.
 The two are additive (7.32 + 23.32 = 30.64 predicted, 32.15 measured), so we ship both.
 
 Most importantly, it is what makes speculative decoding profitable:
