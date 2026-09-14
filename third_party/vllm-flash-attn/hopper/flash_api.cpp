@@ -470,7 +470,7 @@ inline bool get_pagedkv_tma(Flash_fwd_params const& params) {
     int const kBlockN = std::get<1>(kBlockMN_kernel_args_sm90);
     // Heuristic: when seqlen_q <= kBlockM, we're not compute bound, and somehow using TMA is slower,
     // at least for MLA.
-    return params.page_size % kBlockN == 0 && (params.v_dim_stride != 1 || params.seqlen_q * (params.h / params.h_k) > kBlockM);  // D9: colmajor luon TMA
+    return params.page_size % kBlockN == 0 && (params.v_dim_stride != 1 || params.seqlen_q * (params.h / params.h_k) > kBlockM);  // D9: a colmajor V always takes the TMA path
 }
 
 inline bool get_pack_gqa(Flash_fwd_params const& params) {
@@ -792,7 +792,7 @@ mha_fwd(Tensor &q,   // (b, s_q, h, d) or (total_q, h, d) if there is cu_seqlens
 
     STD_TORCH_CHECK(q.stride(-1) == 1, "Input tensor must have contiguous last dimension");
     STD_TORCH_CHECK(k.stride(-1) == 1, "Input tensor must have contiguous last dimension");
-    STD_TORCH_CHECK(v.stride(-1) == 1 || v.stride(-3) == 1, "Input tensor V must have contiguous last dimension or contiguous seqlen dimension");  // D9: cho phep V colmajor
+    STD_TORCH_CHECK(v.stride(-1) == 1 || v.stride(-3) == 1, "Input tensor V must have contiguous last dimension or contiguous seqlen dimension");  // D9: allow a colmajor V
 
     Tensor page_table;
     const bool paged_KV = page_table_.has_value();
@@ -1056,7 +1056,7 @@ mha_fwd(Tensor &q,   // (b, s_q, h, d) or (total_q, h, d) if there is cu_seqlens
     params.num_splits_dynamic_ptr = !use_prepare_varlen ? nullptr : reinterpret_cast<int*>(1);
 
     params.pagedkv_tma = get_pagedkv_tma(params);
-    STD_TORCH_CHECK(params.v_dim_stride == 1 || !params.page_table || params.pagedkv_tma, "D9: V colmajor voi paged KV can duong TMA (page_size % kBlockN == 0)");
+    STD_TORCH_CHECK(params.v_dim_stride == 1 || !params.page_table || params.pagedkv_tma, "D9: a colmajor V with a paged KV cache needs the TMA path (page_size % kBlockN == 0)");
     params.num_splits = num_splits <= 0 ? get_num_splits(params) : num_splits;
     // printf("Num splits = %d.\n", params.num_splits);
     params.pack_gqa = pack_gqa_.has_value() ? pack_gqa_.value() : get_pack_gqa(params);
@@ -1416,7 +1416,7 @@ std::vector<Tensor> mha_bwd(
 
     STD_TORCH_CHECK(q.stride(-1) == 1, "Input tensor must have contiguous last dimension");
     STD_TORCH_CHECK(k.stride(-1) == 1, "Input tensor must have contiguous last dimension");
-    STD_TORCH_CHECK(v.stride(-1) == 1 || v.stride(-3) == 1, "Input tensor V must have contiguous last dimension or contiguous seqlen dimension");  // D9: cho phep V colmajor
+    STD_TORCH_CHECK(v.stride(-1) == 1 || v.stride(-3) == 1, "Input tensor V must have contiguous last dimension or contiguous seqlen dimension");  // D9: allow a colmajor V
     STD_TORCH_CHECK(out.stride(-1) == 1, "out tensor must have contiguous last dimension");
     STD_TORCH_CHECK(dout.stride(-1) == 1, "dout tensor must have contiguous last dimension");
 

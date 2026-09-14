@@ -31,7 +31,7 @@ traces in the dataset, 174 are eligible at 204,800 and **315 at 500,000**, and 9
 500k needs `VLLM_ALLOW_LONG_MAX_MODEL_LEN=1` (set by `serve.sh`).
 
 The other two parameters that are easy to get wrong: `--served-model-name` must publish
-`Qwen/Qwen3.8-27B-FP8` (the organiser sends the long name; a server publishing only the short one returns
+`Qwen/Qwen3.8-27B-FP8` (the organizer sends the long name; a server publishing only the short one returns
 `model_not_found` and scores zero for the whole run), and `--gpu-memory-utilization` must be 0.87 rather
 than 0.90. At 0.90 the engine claims about 142 GB, leaving 0.3 GB, and the proxy's scorer hits CUDA OOM and
 falls back silently to a much weaker heuristic (13 of 88 messages in one run). At 0.87 there is 5.6 GB of
@@ -47,7 +47,7 @@ TTFT: F = 100 ms, C = 2000 ms      TPOT: F = 1 ms, C = 50 ms      gamma = 2, w =
 
 A request that errors, times out or returns no output token scores 0.
 
-Two properties decide what is worth optimising:
+Two properties decide what is worth optimizing:
 
 * **There is a hard ceiling.** A request above 2,000 ms TTFT scores exactly zero and pulling it back to
   1,999 ms is worth nothing. On our final run, rescuing *every* dead request to exactly the ceiling would
@@ -101,7 +101,7 @@ itself, and `bench.sh` refuses to start if the proxy is not answering. The signa
 | `[ngram] calls=... match=... overwritten=...` | the n-gram overlay (printed periodically) |
 | `[gdncg] graphs=1152 replay=... eager=...` | the GDN CUDA graphs |
 | `[ptail] ready: block_size=1664 KV groups=15 (mamba 10)` | prefix checkpointing |
-| `[gdnmemo2] builder #10 ... shared=True` then `fast hits=...` | the memoised GDN metadata |
+| `[gdnmemo2] builder #10 ... shared=True` then `fast hits=...` | the memoized GDN metadata |
 | `proxy up (airace-proxy :8000, scorer=attn keep=0.2 ...)` | speculative prefill is active |
 
 ## Quality gates

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Fused SiluAndMul + per-token-group FP8 quantisation for the MLP ``down_proj`` input.
+"""Fused SiluAndMul + per-token-group FP8 quantization for the MLP ``down_proj`` input.
 
 One Triton kernel replaces act_fn (bf16 write + read of the 17408-wide intermediate) and
 the separate quantiser, then the block-scaled FP8 GEMM of down_proj is called directly with
-the quantised input. Saves 2 x M x 17408 x 2 bytes of HBM traffic per layer at prefill.
+the quantized input. Saves 2 x M x 17408 x 2 bytes of HBM traffic per layer at prefill.
 
 Bitwise identical to the production path: vLLM compiles the model with inductor, whose
 lowering of ``F.silu(gate) * up`` is a single fp32 kernel with one bf16 rounding

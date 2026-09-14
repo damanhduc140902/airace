@@ -54,7 +54,7 @@ def main():
     rows, zero = load(sys.argv[1])
     n = len(rows) + zero
     if not rows:
-        print("khong co request nao o phase profiling")
+        print("no requests in the profiling phase")
         return 1
     ers = sum(0.5 * s(t, F_T, C_T) + 0.5 * s(p, F_P, C_P) for t, p, _, _ in rows) / n
     print("N=%d (loi/huy=%d, tinh 0 diem)  ERS(BTC)=%.4f" % (n, zero, ers))

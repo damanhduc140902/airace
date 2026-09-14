@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Run the organiser's benchmark against the server on :8000 and score it.
+# Run the organizer's benchmark against the server on :8000 and score it.
 #
 #   bash airace/scripts/bench.sh <TAG>
 #
-# The command below is the organiser's, unchanged. Changing any of these parameters makes the number
+# The command below is the organizer's, unchanged. Changing any of these parameters makes the number
 # incomparable: scenario, dataset, --max-context-length 500000, --concurrency 20,
 # --benchmark-duration 900, --random-seed 20260707, --workers-max 4.
 # Results land in airace/results/<TAG>/: ers.json, profile_export.jsonl, server_metrics_export.json.

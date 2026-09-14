@@ -1,0 +1,13 @@
+# [airace] Our files are authored on both Windows and Linux and are run inside a Linux container,
+# so they are stored and checked out with LF regardless of the platform. Scoped to the paths we own:
+# upstream vLLM files keep whatever line endings they already have in the v0.28.0 tree.
+README.md            text eol=lf
+NOTICE               text eol=lf
+airace/**            text eol=lf
+vllm/airace/**       text eol=lf
+docker/Dockerfile.airace  text eol=lf
+third_party/humming-kernels-patch/**  text eol=lf
+third_party/vllm-flash-attn/AIRACE_*  text eol=lf
+
+# Generated vector art: diff as text, but it is machine-written - see airace/docs/assets/make_assets.py
+*.svg                text eol=lf

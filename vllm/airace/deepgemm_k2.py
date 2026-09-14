@@ -14,7 +14,7 @@ adjacent K-blocks are equal, which is what this module guarantees on the data si
      which zeroes about 1e-5 of the weights.
 
 Measured: GEMM per step 595.2 -> 589.7 ms (+0.9 %), end to end inside the run-to-run noise; the
-quantisation error against the bf16 GEMM is unchanged (0.03765 both ways). Off by default because it
+quantization error against the bf16 GEMM is unchanged (0.03765 both ways). Off by default because it
 needs a DeepGEMM built from the patched source; ``VLLM_FIX_K2=1`` turns it on.
 """
 

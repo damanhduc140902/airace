@@ -3,7 +3,7 @@
 
 Everything in this package is new code written for the competition. It is wired
 into vLLM v0.28.0 at the call sites listed in ``airace/docs/CHANGES.md``; every
-feature has an environment switch so the stock behaviour can be restored for an
+feature has an environment switch so the stock behavior can be restored for an
 ablation without rebuilding.
 
 Switches (default = the configuration that was benchmarked):
@@ -28,7 +28,7 @@ Switches (default = the configuration that was benchmarked):
     VLLM_FIX_DRAFT_W4=1    int4 Humming linears inside the DFlash2 drafter
     VLLM_FIX_LMHEAD_W4=1   int4 lm_head copy for the drafter candidate top-k
     VLLM_GDN_STRIDED=1     stride-aware GDN recurrent kernel (no copies)
-    VLLM_GDNMEMO2=1        memoised GDN attention metadata across KV groups
+    VLLM_GDNMEMO2=1        memoized GDN attention metadata across KV groups
     VLLM_ASD_B=16          Approximate Speculative Decoding budget (0 = exact)
     VLLM_NGRAM_N=6         n-gram draft overlay on top of DFlash2 (0 = off)
 """

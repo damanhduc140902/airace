@@ -32,16 +32,21 @@ def esc(s):
 
 
 def banner(c):
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 190" width="900" height="190" role="img" aria-label="airace">
-  <rect width="900" height="190" rx="16" fill="{c['bg']}"/>
-  <g font-family="{FONT}">
-    <text x="450" y="92" text-anchor="middle" font-size="68" font-weight="800" letter-spacing="-2.5" fill="{c['fg']}">ai<tspan fill="{c['accent']}">race</tspan></text>
-    <text x="450" y="128" text-anchor="middle" font-size="18" fill="{c['dim']}">Qwen3.8-27B-FP8 on a single H200, three and a half times faster</text>
+    """Wordmark: AI RACE in heavy italic red with a white outline, the way the event brands it."""
+    red, deep, outline = "#e01b2d", "#8c0f1c", c["bg"]
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 200" width="900" height="200" role="img" aria-label="airace">
+  <rect width="900" height="200" rx="16" fill="{c['bg']}"/>
+  <g font-family="{FONT}" font-size="76" font-weight="800" font-style="italic" text-anchor="middle" letter-spacing="1">
+    <text x="452" y="100" fill="{deep}" opacity=".55">AI RACE</text>
+    <text x="450" y="98" fill="{red}" stroke="{outline}" stroke-width="7" paint-order="stroke" stroke-linejoin="round">AI RACE</text>
+  </g>
+  <g font-family="{FONT}" text-anchor="middle">
+    <text x="450" y="136" font-size="17.5" fill="{c['dim']}">Qwen3.8-27B-FP8 on a single H200, three and a half times faster</text>
     <g font-family="{MONO}" font-size="13">
-      <rect x="236" y="146" width="188" height="28" rx="14" fill="{c['panel']}" stroke="{c['line']}"/>
-      <text x="330" y="165" text-anchor="middle" fill="{c['dim']}">vLLM v0.28.0 fork</text>
-      <rect x="436" y="146" width="228" height="28" rx="14" fill="{c['accent_soft']}" stroke="{c['accent']}" stroke-opacity=".45"/>
-      <text x="550" y="165" text-anchor="middle" fill="{c['accent']}">ERS 0.2327 &#8594; 0.8727</text>
+      <rect x="236" y="154" width="188" height="28" rx="14" fill="{c['panel']}" stroke="{c['line']}"/>
+      <text x="330" y="173" fill="{c['dim']}">vLLM v0.28.0 fork</text>
+      <rect x="436" y="154" width="228" height="28" rx="14" fill="{red}" fill-opacity=".12" stroke="{red}" stroke-opacity=".5"/>
+      <text x="550" y="173" fill="{red}">ERS 0.2327 &#8594; 0.8727</text>
     </g>
   </g>
 </svg>
@@ -78,7 +83,7 @@ def architecture(c):
          f'<g font-family="{FONT}">']
 
     p.append(f'<text x="34" y="44" font-size="17" font-weight="700" fill="{c["fg"]}">Serving path</text>')
-    p.append(f'<text x="34" y="66" font-size="13" fill="{c["dim"]}">Agentic traces: prompts average 110k tokens and peak at 996k, while only about 6% of a prompt is genuinely new.</text>')
+    p.append(f'<text x="34" y="66" font-size="13" fill="{c["dim"]}">Agentic traces: prompts average 112k tokens, the longest served is 300k, and only about 6% of a prompt is genuinely new.</text>')
 
     # client
     p.append(box(34, 92, 210, 108, c["panel"], c["line"], "Client", [
@@ -112,7 +117,7 @@ def architecture(c):
 
     p.append(box(726, 196, 224, 148, c["accent_soft"], c["accent"], "Prefill", [
         "FA3 fp8, D9 column-major V",
-        "DeepGEMM + Triton quantiser",
+        "DeepGEMM + Triton quantizer",
         "GDN core in CUDA graphs",
         "0 preemptions",
     ], c, title_color=c["accent"]))
@@ -126,7 +131,7 @@ def architecture(c):
 
     # results strip inside engine
     p.append(f'<rect x="726" y="360" width="462" height="118" rx="12" fill="{c["panel2"]}" stroke="{c["line"]}"/>')
-    p.append(f'<text x="744" y="385" font-size="13" font-weight="700" fill="{c["fg"]}">Measured, organiser command, 900 s at concurrency 20</text>')
+    p.append(f'<text x="744" y="385" font-size="13" font-weight="700" fill="{c["fg"]}">Measured, organizer command, 900 s at concurrency 20</text>')
     stats = [("ERS", "0.8727", "from 0.2327"), ("TTFT p50", "204 ms", "from 927 ms"),
              ("TPOT p50", "3.24 ms", "from 31.0 ms"), ("Requests", "507", "from 138")]
     for i, (k, v, s) in enumerate(stats):

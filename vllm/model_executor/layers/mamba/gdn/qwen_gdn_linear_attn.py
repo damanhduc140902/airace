@@ -68,7 +68,7 @@ from vllm.utils.torch_utils import (
 from vllm.v1.attention.backends.gdn_attn import GDNAttentionMetadata
 
 # ---- [gdnst] decode_opt 2026-09-05: stride-aware spec-decode recurrent kernel (bitwise) -> no torch.cat / .contiguous() copies
-# [airace] the memoised-metadata / strided-kernel / ptail / CUDA-graph hooks below are team additions
+# [airace] the memoized-metadata / strided-kernel / ptail / CUDA-graph hooks below are team additions
 import os as _os
 from vllm.airace import GDNCG as _AIRACE_GDNCG
 from vllm.airace import PTAIL as _AIRACE_PTAIL

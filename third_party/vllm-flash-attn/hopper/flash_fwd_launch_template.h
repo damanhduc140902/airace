@@ -33,7 +33,7 @@ void run_flash_fwd(Flash_fwd_params &params, cudaStream_t stream) {
     static_assert(!(AppendKV && V_colmajor), "AppendKV and V_colmajor cannot be enabled at the same time");
     static_assert(!(AppendKV && !Varlen), "AppendKV requires Varlen");
     static constexpr bool Is_FP8 = cute::is_same_v<Element, cutlass::float_e4m3_t> || cute::is_same_v<Element, cutlass::float_e5m2_t>;
-    static constexpr bool FP8_TransposeV = Is_FP8;  // D9: epilogue un-permute cot O cho ca colmajor (gmem da hoan vi)
+    static constexpr bool FP8_TransposeV = Is_FP8;  // D9: the epilogue un-permutes O's columns for colmajor too (gmem is already permuted)
     using ArchTag = std::conditional_t<Arch >= 90, cutlass::arch::Sm90, cutlass::arch::Sm80>;
     using ElementS = cutlass::bfloat16_t;
 
@@ -212,7 +212,7 @@ void run_mha_fwd_(Flash_fwd_params &params, cudaStream_t stream) {
     using T_out = std::conditional_t<!Is_FP8, T, cutlass::bfloat16_t>;
     CAUSAL_LOCAL_SWITCH(params.is_causal, params.is_local, Is_causal, Is_local, [&] {
         VCOLMAJOR_SWITCH(params.v_dim_stride != 1, V_colmajor_, [&] {
-            static constexpr bool V_colmajor = V_colmajor_ && sizeof(T) == 1 && !PagedKVNonTMA;  // D9: colmajor chi qua TMA (static_assert mainloop)
+            static constexpr bool V_colmajor = V_colmajor_ && sizeof(T) == 1 && !PagedKVNonTMA;  // D9: colmajor only goes through TMA (mainloop static_assert)
             VARLEN_SWITCH(params.cu_seqlens_q || params.cu_seqlens_k || params.seqused_q || params.seqused_k || params.leftpad_k, Varlen, [&] {
                 BOOL_SWITCH(use_one_mma_wg(params), Use_one_mma_wg_, [&] {
                     // Avoid over compiliation by making sure this only get set if it is actually used, i.e. we currently only support one mma wg for 64/128 head dim and hopper

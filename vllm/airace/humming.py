@@ -8,7 +8,7 @@ operand B. We use it for:
 
   * MLP gate_up / down and the attention / GDN projections of the TARGET model
     (``convert_fp8_linear`` / ``apply_fp8_linear``): the FP8 block-scaled checkpoint weight
-    is dequantised once at load time and re-quantised to int4 group 64; the FP8 weight is
+    is dequantized once at load time and re-quantized to int4 group 64; the FP8 weight is
     kept for prefill. M <= VLLM_HUMMING_MAX_TOKENS (64) goes to Humming, larger M to FP8.
   * the TARGET lm_head at small M (``apply_target_head``): int8 group 128 (2.5 GB bf16 ->
     1.27 GB), changes the logits numerically -> gated with GPQA (see docs).
@@ -115,7 +115,7 @@ def _fmt_rows(rows, lim=128):
 
 
 def build_layer(w_bf16: torch.Tensor, dtype: str, group: int):
-    """Quantise a bf16 [N, K] weight into a Humming layer; returns (layer, heuristics rows, nbytes)."""
+    """Quantize a bf16 [N, K] weight into a Humming layer; returns (layer, heuristics rows, nbytes)."""
     from humming.layer import HummingLayer
     from humming.tune import get_heuristics_config
     N, K = w_bf16.shape

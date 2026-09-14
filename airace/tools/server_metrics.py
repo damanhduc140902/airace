@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarise the vLLM Prometheus metrics of a finished run (prefix-cache hit, prefill, queue, acceptance).
+"""Summarize the vLLM Prometheus metrics of a finished run (prefix-cache hit, prefill, queue, acceptance).
 
     curl -s http://127.0.0.1:8001/metrics > m.txt && python3 airace/tools/server_metrics.py m.txt
 

@@ -183,7 +183,7 @@ def main():
     rows.sort(key=lambda r: -r["sc"]["btc"]["ers"])
 
     print()
-    print("  THANG CHAM (chi ha floor, giu nguyen ceiling):")
+    print("  SCALES (only the floor changes; the ceiling is the same on all of them):")
     for s in scales:
         mark = ("  <== CHINH (BTC cong bo 2026-09-08)" if s.name == "btc"
                 else "  (gia lap cu, san 0 - chi de so nguoc so cu)"
@@ -192,7 +192,7 @@ def main():
     print()
 
     print("=" * 104)
-    print("  DIEM ERS  (= trung binh tung request, KHONG phai percentile)")
+    print("  ERS SCORE  (= the mean over requests, NOT a percentile)")
     print("=" * 104)
     print("  %-24s %5s %5s | %9s %9s %9s %9s | %7s %7s | %s %s"
           % ("run", "N", "ZERO", "BTC", "simulate", "official", "strict",
@@ -206,12 +206,12 @@ def main():
                  r["sc"]["official"]["ers"], r["sc"]["strict"]["ers"],
                  b["s_ttft"], b["s_tpot"],
                  b["sat_ttft"], b["sat_tpot"], b["dead_ttft"], b["dead_tpot"]))
-    print("  (s_ttft / s_tpot / kep@1.0 / chet la cua thang BTC)")
+    print("  (s_ttft / s_tpot / clamped@1.0 / dead are all on the official scale)")
     print("  ZERO = request loi/huy (4xx do vuot max-model-len, timeout...) -> tinh 0 diem.")
 
     print()
     print("=" * 104)
-    print("  RAW LATENCY - not clamped, not normalised. This is what the kernels actually did.")
+    print("  RAW LATENCY - not clamped, not normalized. This is what the kernels actually did.")
     print("  TTFT/TPOT in ms, ISL/OSL in tokens.")
     print("=" * 104)
     for metric, fmt in (("ttft", "%9.0f"), ("tpot", "%9.2f"),

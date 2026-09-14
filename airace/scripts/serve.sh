@@ -6,7 +6,7 @@
 #   PROXY=0 bash airace/scripts/serve.sh         # engine only, served directly on :8000
 #   KEEP=1 bash airace/scripts/serve.sh          # proxy in pass-through mode (no pruning)
 #   VLLM_ASD_B=0 bash airace/scripts/serve.sh    # exact rejection sampling (ablation)
-#   DEC=0 bash airace/scripts/serve.sh           # no decode quantisation (Humming/W4/int8 off)
+#   DEC=0 bash airace/scripts/serve.sh           # no decode quantization (Humming/W4/int8 off)
 #
 # Stop:  bash airace/scripts/stop.sh
 set -uo pipefail
@@ -53,7 +53,7 @@ ARGS=(--host 0.0.0.0 --port "$VPORT"
 
 ENVS=(-e VLLM_ALLOW_LONG_MAX_MODEL_LEN=1 -e VLLM_USE_RUST_FRONTEND=1 -e VLLM_RUST_FRONTEND_PATH=auto
       -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1)
-# decode quantisation (DEC=0 turns the whole "decode diet" off)
+# decode quantization (DEC=0 turns the whole "decode diet" off)
 if [ "$DEC" = 1 ]; then
   ENVS+=(-e VLLM_HUMMING_SHAPES=34816x5120,5120x17408,16384x5120,5120x6144,14336x5120)
 else

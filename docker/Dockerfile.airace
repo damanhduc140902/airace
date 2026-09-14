@@ -1,6 +1,6 @@
 # Overlay image: the official vLLM v0.28.0 runtime with our Python tree and the patched Humming headers.
 # Everything compiled (vLLM's CUDA extensions, DeepGEMM, FlashInfer, Triton) comes from the base image;
-# our only compiled artefact is the FA3 attention kernel, which serve.sh mounts (build_kernel.sh builds it).
+# our only compiled artifact is the FA3 attention kernel, which serve.sh mounts (build_kernel.sh builds it).
 #
 #   docker build -f docker/Dockerfile.airace -t airace:0.28.0 .
 ARG BASE=vllm/vllm-openai:v0.28.0
@@ -13,7 +13,7 @@ USER root
 #    new vllm/airace package). Only .py files are copied, so the compiled extensions stay in place.
 COPY vllm/ ${SITE}/vllm/
 
-# 2. Humming kernel headers: 4 of the 56 headers are patched (producer warp specialisation, weight-scale
+# 2. Humming kernel headers: 4 of the 56 headers are patched (producer warp specialization, weight-scale
 #    re-loads, wgmma wait depth, stream-K quota). See third_party/humming-kernels-patch/README.md.
 COPY third_party/humming-kernels-patch/humming/ ${SITE}/humming/include/humming/
 

@@ -2,7 +2,7 @@
 """CUDA graphs for the GDN core op (``qwen_gdn_attention_core``) on prefill / mixed steps ("gdncg").
 
 vLLM only captures graphs for pure decode steps; the 48 gated-delta-net layers ran eagerly on every
-prefill and mixed step (~30 launches per layer, CPU-bound at 50-70 ms per warm step). We normalise
+prefill and mixed step (~30 launches per layer, CPU-bound at 50-70 ms per warm step). We normalize
 the layout INSIDE the op so the whole operator can be captured per (layer, token bucket):
 
   * spec decode rows : padded to D_MAX requests (dummy zero-length requests, state NULL_BLOCK_ID,

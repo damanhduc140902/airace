@@ -30,7 +30,7 @@ Scoring (SCORER)
 Units are lines or sentences (UNIT=line|sentence|auto). After the top units are kept, a BM25 **refill**
 pass restores anchor units that scored low but are lexically essential: when the last message of a request
 is a short user message (a new question), the units already cut from earlier messages are scored against
-it with BM25 and the best ones (plus REFILL_CTX neighbours, up to REFILL_TOKENS tokens) are inserted as a
+it with BM25 and the best ones (plus REFILL_CTX neighbors, up to REFILL_TOKENS tokens) are inserted as a
 short "restored excerpt" message immediately before the question. The frozen cut itself is never rewritten,
 so the prefix cache survives; only the turn that asks a question pays for the extra prefill. This exists
 because the cut is frozen against the *first* question: internal QA at KEEP 0.3 answered 91 % of first
@@ -133,7 +133,7 @@ SC_GRAPH_HCHUNK = int(os.environ.get("SC_GRAPH_HCHUNK", "2"))
 # v5.1: the LAST window (shorter than ATTN_WINDOW, always 1 row) uses the B=1 graph with the smallest bucket window >= wl -> less GPU padding (13k: a 4.8k window ran as 8.4k -> 6.1k). "" = off.
 SC_GRAPH_TAIL = [int(x) for x in os.environ.get("SC_GRAPH_TAIL", "").split(",") if x.strip()]   # default OFF (the benchmarked best109_p5l69 build did not have it); to enable: "2048,4096,6144"
 SC_SDPA = os.environ.get("SC_SDPA", "")
-import gc      # neighbour pooling: a unit's score = max over +-POOL units (keeps the kept context contiguous)
+import gc      # neighbor pooling: a unit's score = max over +-POOL units (keeps the kept context contiguous)
 # --- v2 ---
 # Query for the scorer when the user message being pruned IS the last message: a short head (the task instructions) + a short tail (the question).
 # unit_attention AVERAGES the attention over the last 256 query tokens -> the query must be SHORT and must be the task description, it must not spill
@@ -292,7 +292,7 @@ class Scorer:
                     del logits, p
                 acc += acc_l * (1.0 / H)                                                 # = softmax(...).mean(dim=(1,2)) of the eager path
                 del q, k, h, hq, acc_l
-            acc *= wl_f                                                                  # normalise to per-token like eager (x wl)
+            acc *= wl_f                                                                  # normalize to per-token like eager (x wl)
             acc[:, :2] = 0.0
             acc /= len(ATTN_LAYERS)
             self._hid.clear()
@@ -446,7 +446,7 @@ class Scorer:
                         k = k * cos.unsqueeze(1) + rotate_half(k) * sin.unsqueeze(1)
                         k = k.repeat_interleave(H // KVH, dim=1)[:, :, :wl]                   # window token columns only
                         logits = torch.matmul(q, k.transpose(-1, -2)).float() / (hd ** 0.5)  # [B,H,Qn,wl]
-                        acc += torch.softmax(logits, dim=-1).mean(dim=(1, 2)) * wl           # average over heads + query tokens, normalised to per-token
+                        acc += torch.softmax(logits, dim=-1).mean(dim=(1, 2)) * wl           # average over heads + query tokens, normalized to per-token
                         del logits, q, k
                     acc[:, :2] = 0.0                                                          # drop the attention sink at the start of the window
                     acc = (acc / len(ATTN_LAYERS)).cpu()
@@ -690,7 +690,7 @@ class Scorer:
         _t = time.time()
         if f_units is not None:
             n_units = f_units.result()
-        elif SC_SCALE_TOK and ids_s is not None:                              # v4: estimate the per-unit 27B token counts from the 0.5B ones, normalised to the 27B n_total
+        elif SC_SCALE_TOK and ids_s is not None:                              # v4: estimate the per-unit 27B token counts from the 0.5B ones, normalized to the 27B n_total
             s_lens = [len(x) for x in ids_s]
             ratio = n_total / max(1, sum(s_lens))
             n_units = [(max(1, int(round(l * ratio))) if l > 0 else 0) for l in s_lens]

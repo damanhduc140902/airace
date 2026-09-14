@@ -9,7 +9,7 @@ import dataclasses
 import os
 import torch
 
-# [airace] memoised GDN metadata (gdnmemo / gdnmemo2) - team additions, see vllm/airace
+# [airace] memoized GDN metadata (gdnmemo / gdnmemo2) - team additions, see vllm/airace
 
 _GM2 = os.environ.get("VLLM_GDNMEMO2", "1") == "1"
 _GM2_CHECK = int(os.environ.get("VLLM_GDNMEMO2_CHECK", "0"))

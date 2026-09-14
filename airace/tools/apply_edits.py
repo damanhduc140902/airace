@@ -585,7 +585,7 @@ P = "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py"
 s = rd(P)
 if MARK not in s:
     s = sub(s, 'import os as _os\n_GDN_STRIDED = _os.environ.get("VLLM_GDN_STRIDED", "0") == "1"\n',
-            '# [airace] the memoised-metadata / strided-kernel / ptail / CUDA-graph hooks below are team additions\n'
+            '# [airace] the memoized-metadata / strided-kernel / ptail / CUDA-graph hooks below are team additions\n'
             'import os as _os\nfrom vllm.airace import GDNCG as _AIRACE_GDNCG\nfrom vllm.airace import PTAIL as _AIRACE_PTAIL\n'
             'from vllm.airace import gdn_cudagraph\n'
             '_GDN_STRIDED = _os.environ.get("VLLM_GDN_STRIDED", "1") == "1"\n', P, "strided env")
@@ -610,7 +610,7 @@ if MARK not in s:
 P = "vllm/v1/attention/backends/gdn_attn.py"
 s = rd(P)
 if MARK not in s:
-    s = s.replace("import dataclasses\nimport os\nimport torch\n", "import dataclasses\nimport os\nimport torch\n\n# [airace] memoised GDN metadata (gdnmemo / gdnmemo2) - team additions, see vllm/airace\n", 1)
+    s = s.replace("import dataclasses\nimport os\nimport torch\n", "import dataclasses\nimport os\nimport torch\n\n# [airace] memoized GDN metadata (gdnmemo / gdnmemo2) - team additions, see vllm/airace\n", 1)
     assert MARK in s, "gdn_attn header"
     wr(P, s)
     print("edited:", P)

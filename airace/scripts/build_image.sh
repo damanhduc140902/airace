@@ -7,7 +7,7 @@
 #                                                 # extension, including the FA3 kernel of third_party/
 #
 # The overlay is what we benchmark: the C++/CUDA extensions of the official image are untouched, so the
-# only compiled artefact we supply is the FA3 kernel (mounted by serve.sh, built by build_kernel.sh).
+# only compiled artifact we supply is the FA3 kernel (mounted by serve.sh, built by build_kernel.sh).
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"

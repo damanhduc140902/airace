@@ -12,7 +12,7 @@ The baseline emits 1.00 token per decode step and 76 % of its requests sit in th
 speculative decoding is the obvious remedy. DFlash2 advertises about 2× output-token throughput against
 about 1.5× for an MTP head, so we took DFlash2 with `num_speculative_tokens = 7`.
 
-Added to the kernel-optimised stack it did exactly what it promises on decode — and cost 8.39 points:
+Added to the kernel-optimized stack it did exactly what it promises on decode — and cost 8.39 points:
 
 | | before DFlash2 | after | |
 |---|---:|---:|---|
@@ -87,7 +87,7 @@ Most importantly, it is what makes speculative decoding profitable:
 
 Pruning deletes text, so it has to be gated on quality — and choosing the gate was itself a finding.
 
-**GPQA-Diamond is structurally unable to measure this technique.** We tokenised all 198 prompts that
+**GPQA-Diamond is structurally unable to measure this technique.** We tokenized all 198 prompts that
 `lm_eval` actually sends: minimum 60, p50 201, p90 363, maximum 2,763 tokens. Only 2 of 198 exceed the
 HEAD+TAIL floor of 768 tokens and none reaches the 4,096-token threshold at which the proxy activates. A
 GPQA score can neither confirm nor deny pruning damage. We verified this on the live proxy as well: at the
@@ -139,7 +139,7 @@ and with no bound on how often. It looked free: GPQA measured 0.707–0.712, unc
 That measurement was an artifact. `lm_eval` defaults to temperature 0, and the **greedy branch** of the
 rejection kernel (`argmax == draft`) never executes the relaxed line at all. Re-measured under the
 sampling configuration the workload actually uses — temperature 1.0, top_p 0.95, top_k 20, i.e. the
-model's own `generation_config.json`, which is what aiperf and the organiser trigger — it gives
+model's own `generation_config.json`, which is what aiperf and the organizer trigger — it gives
 **0.5909 / 0.5960** against **0.7121 / 0.6768** for exact acceptance. The mechanism is visible in the
 output: with relaxed acceptance 57–58 of 198 answers never finish reasoning within 32k tokens, versus
 30–32 for exact. The technique was removed.
@@ -213,6 +213,6 @@ Effect: acceptance 39.6 % → 56.2 %, tokens per step 3.77 → 4.92, TPOT p99 8.
 overwritten steps acceptance is about 94 %. The per-position acceptance curve flattens from
 82/67/75/79/81/83/84 to 87/85/83/84/85/87/90.
 
-Longer drafts (K 7 → 15) were analysed and rejected: DFlash2 has block size 8 (K > 7 needs a second drafter
+Longer drafts (K 7 → 15) were analyzed and rejected: DFlash2 has block size 8 (K > 7 needs a second drafter
 pass, +1 ms), the fused GDN path caps at 8 MTP tokens, and verifying 16 tokens per request costs +0.6 ms —
 cost approximately equals benefit.

@@ -37,7 +37,7 @@ never needs a rebuild: with all of them off the engine behaves exactly like stoc
 
 ## Modified files
 
-### Kernels and quantisation
+### Kernels and quantization
 
 | File | Change |
 |---|---|
@@ -55,7 +55,7 @@ never needs a rebuild: with all of them off the engine behaves exactly like stoc
 |---|---|
 | `v1/worker/gpu/spec_decode/rejection_sampler_utils.py` | `_rejection_kernel` extended with the ASD rule (sampling branch only; greedy and block verification are untouched). `VLLM_ASD_B=0` is bitwise the stock kernel |
 | `v1/worker/gpu/sample/sampler.py` | `add_request` resets the regret ledger of the slot |
-| `v1/worker/gpu/spec_decode/dflash/speculator.py` | quantise the drafter and its candidate head at load time; run the n-gram overlay after `propose` |
+| `v1/worker/gpu/spec_decode/dflash/speculator.py` | quantize the drafter and its candidate head at load time; run the n-gram overlay after `propose` |
 
 ### Scheduling and memory
 

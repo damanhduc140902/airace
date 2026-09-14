@@ -151,6 +151,6 @@ def override(spec, input_batch, req_states) -> None:
             log("ngram", "calls=%d requests=%d match=%d overwritten=%d (match %.1f%%, overwritten %.1f%% of requests) N=%d nmin=%d window=%d agree=%d keep1=%d"
                 % (_S["calls"], st[1], st[2], st[0], 100.0 * st[2] / max(st[1], 1), 100.0 * st[0] / max(st[1], 1),
                    N, NMIN, WINDOW, int(AGREE), int(KEEP1)))
-    except Exception as e:  # noqa: BLE001  - an auxiliary optimisation must never kill the server
+    except Exception as e:  # noqa: BLE001  - an auxiliary optimization must never kill the server
         log("ngram", "ERROR %r -> n-gram overlay disabled" % (e,))
         _S["disabled"] = True

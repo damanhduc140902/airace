@@ -12,7 +12,7 @@ GPU.
 | Automatic prefix caching | The single most important feature. Agentic traces resend nearly identical context every turn; measured hit rate 88.5 %, so only ~5.8 % of a prompt is recomputed. Every other decision is downstream of protecting this number |
 | PagedAttention / paged KV cache | Makes 500k-token contexts and 1.65 M cached tokens feasible without fragmentation; also the precondition for the D9 cache layout |
 | FP8 KV cache | Halves the KV footprint versus bf16, directly buying prefix-cache retention (and it is the source of the accumulation risk in [KERNELS.md](KERNELS.md) — a real trade-off, not a free win) |
-| Rust frontend | Removes Python HTTP, tokenisation and detokenisation from the critical path. At the final configuration TTFT p50 is 202 ms, of which ~31 ms is our proxy — the frontend has to be cheap for that budget to close |
+| Rust frontend | Removes Python HTTP, tokenization and detokenization from the critical path. At the final configuration TTFT p50 is 202 ms, of which ~31 ms is our proxy — the frontend has to be cheap for that budget to close |
 | V1 scheduler, continuous batching, chunked prefill | Interleaves long prefills with ongoing decode; `--max-num-batched-tokens 16384` bounds head-of-line blocking. Zero preemptions at the final configuration |
 | Speculative-decoding framework | Drafter integration, batched verification and the Triton rejection kernel our ASD rule extends. We changed the acceptance rule, not the plumbing |
 | torch.compile / Inductor + piecewise CUDA graphs | Removes launch overhead on decode steps; we extend it with full-graph capture for the GDN operator |
@@ -28,7 +28,7 @@ Qwen3.8 is a hybrid: 16 full-attention layers and **48 gated-delta-net layers**.
 only for pure decode steps, so those 48 layers ran eagerly on every prefill and mixed step — about 30 kernel
 launches per layer, and a warm prefill step was CPU-bound at 50–70 ms with the GPU idle.
 
-We normalise the layout **inside** the custom operator so the whole thing can be captured per (layer, token
+We normalize the layout **inside** the custom operator so the whole thing can be captured per (layer, token
 bucket):
 
 * spec-decode rows are padded to `D_MAX` requests with dummy zero-length requests (state `NULL_BLOCK_ID`,
@@ -56,7 +56,7 @@ arithmetic, but the addressing takes per-tensor token strides, so q/k/v can be v
 output and a/b views into the packed projection. That removes a `torch.cat` and two `.contiguous()` copies
 per GDN layer per decode step — about three small kernels × 48 layers.
 
-Finally, the GDN attention-metadata builder is memoised across the ~10 KV groups of a step
+Finally, the GDN attention-metadata builder is memoized across the ~10 KV groups of a step
 (`gdn_attn.py`): the groups differ only in their state indices, but the builder was running in full for
 each one because the memo key used object identity of tensors that are rebuilt per group. With a
 content-based key, shared buffers across the 10 builders, and a gather instead of ~20 ops plus 3 H2D
@@ -113,7 +113,7 @@ gain to the mechanism the metrics support, not to the one in the docstring.
 prompt, we wait for the GPU and release that first token before scheduling the next step. It applies to
 about 2 % of steps, so TPOT does not move. It reduced TTFT p50 by 76 % (5,086 → 1,222 ms) at the rung where
 it was measured — and bought **nothing**, because the rescued requests were still above the 2,000 ms
-ceiling: s_ttft +0.029 was cancelled by s_tpot −0.023, net +0.003. Under a saturating metric, a large
+ceiling: s_ttft +0.029 was canceled by s_tpot −0.023, net +0.003. Under a saturating metric, a large
 latency improvement in the wrong band is worth zero. We keep it because at the final configuration the
 band is right.
 

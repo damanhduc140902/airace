@@ -20,7 +20,7 @@ GPU_UTIL="${GPU_UTIL:-0.87}"                      # 0.90 leaves no room for the 
 OFFLOAD_GB="${OFFLOAD_GB:-150}"                   # CPU KV offload, auto-reduced to the free host RAM
 NUM_SPEC="${NUM_SPEC:-7}"                         # DFlash2 block size is 8; K > 7 needs a second drafter pass
 PROXY="${PROXY:-1}"                               # 1 = speculative-prefill proxy in front of the engine
-DEC="${DEC:-1}"                                   # 1 = decode quantisation (Humming W4A16 / int8 head / W4 drafter)
+DEC="${DEC:-1}"                                   # 1 = decode quantization (Humming W4A16 / int8 head / W4 drafter)
 
 # ---- speculative-prefill proxy (airace/proxy/spec_prefill_proxy.py) -------------------------------
 KEEP="${KEEP:-0.2}"                               # fraction of a long message that survives pruning (1 = off)

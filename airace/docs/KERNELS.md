@@ -1,6 +1,6 @@
 # Kernels
 
-Three kernels dominate this workload. We profiled the *served binary* under the *organiser's command*,
+Three kernels dominate this workload. We profiled the *served binary* under the *organizer's command*,
 with a cold-prefill window (127,994-token prompt, `max_tokens=1`) separated from a warm-decode window
 (same prompt, prefix-cache hit, 256 generated tokens), because the two have almost disjoint profiles.
 
@@ -62,7 +62,7 @@ of `seqlen_k / 32` steps:
 
 Every `wgmma` that adds a small `P·V` contribution to a large running total loses a fixed fraction of what
 it adds (about 1/2073 of the accumulated mass per k=32 step). Measured bias of the kernel output against
-an FP32 softmax over the same quantised values:
+an FP32 softmax over the same quantized values:
 
 | Context | two-level OFF | two-level ON |
 |---|---:|---:|
@@ -73,7 +73,7 @@ an FP32 softmax over the same quantised values:
 
 The team's original microbenchmark showed `rel_l2 ≈ 2.6e-2`, flat from 4k to 98k, and looked like proof of
 correctness. It is not: it draws Q and K from a Gaussian, giving a near-uniform softmax — the one regime
-where fast accumulation is safe — and 2.6e-2 is the P-to-e4m3 quantisation floor, an order of magnitude
+where fast accumulation is safe — and 2.6e-2 is the P-to-e4m3 quantization floor, an order of magnitude
 larger than the error it was supposed to detect. We wrote an adversarial test with a proper negative
 control instead (`acc_needle.py`: flat / sink / needle profiles on the production shape).
 
@@ -122,7 +122,7 @@ defects, each sufficient on its own:
    is defined, so the kernel was always dispatched with `V_colmajor=false`; a column-major tensor reaching
    the host code then built a row-major TMA descriptor and executed an illegal instruction.
 4. Because the branch had never been compiled, the code itself was stale (a `PagedKVNonTMA × V_colmajor`
-   `static_assert`, strides declared with the column-major type but initialised row-major, and
+   `static_assert`, strides declared with the column-major type but initialized row-major, and
    `PagedKVManager` taking a row-major `StrideKV`).
 
 All four are repaired in `third_party/vllm-flash-attn` (see `AIRACE_d9.diff`). On top of that, D9 stores V
@@ -148,7 +148,7 @@ Stock vLLM, macro-off, and the final D9 kernel measured side by side on an idle 
 | D9 packed vs D9 column-major permuted | 900 | **100 %** | 0 |
 | stock (ON) vs macro OFF | 825 | 140 (17 %) | 1.40e-1 |
 
-**Every optimisation in D9 is bitwise neutral.** The only numerical change in the whole attention package
+**Every optimization in D9 is bitwise neutral.** The only numerical change in the whole attention package
 is the one build flag. Speed at 128k: 3.47–3.55× over stock, of which 2.6–3.2× is the macro and 1.07–1.26×
 is D9's own work.
 
@@ -161,8 +161,8 @@ the GEMM. The FP8 GEMM is already at the tensor-core ceiling (DeepGEMM runs at 1
 prefill, and a survey of FlashInfer block-scale at 947–1,135 and CUTLASS SM90 blockwise at 1,013–1,219
 said *do not change it*). The only lever is fewer bytes per weight.
 
-We quantise to int4 with group 64 and keep activations in bf16. Humming is a good fit because it swaps the
-wgmma roles: int4 weights are dequantised to bf16 in registers and act as operand A of `wgmma.m64nMk16`,
+We quantize to int4 with group 64 and keep activations in bf16. Humming is a good fit because it swaps the
+wgmma roles: int4 weights are dequantized to bf16 in registers and act as operand A of `wgmma.m64nMk16`,
 while the token matrix, staged through TMA into shared memory, is operand B with N = bm.
 
 **The tuning problem nobody had solved.** With `num_speculative_tokens = 7` each decoding request
@@ -219,11 +219,11 @@ one row and 16 groups per program and reaches about 4 TB/s:
 
 Output is **bitwise identical** in the UE8M0 mode DeepGEMM uses (the power-of-two rounding is done on the
 float32 bit pattern, not with `log2`), so it needed no quality re-gating; the fp32-scale mode is not
-bitwise and falls back to the original kernel. End to end the quantisation kernel drops from 97.8 to
+bitwise and falls back to the original kernel. End to end the quantization kernel drops from 97.8 to
 28.4 ms per prefill step (step time 978 → 924 ms) and cold TTFT on a 97k prompt by 5.6 %.
 
 `fused_mlp.py` folds the same arithmetic into the activation: one Triton kernel computes
-`silu(gate) * up`, quantises it, and hands the result straight to the block-scaled FP8 GEMM of
+`silu(gate) * up`, quantizes it, and hands the result straight to the block-scaled FP8 GEMM of
 `down_proj`, saving a write and a read of the 17408-wide bf16 intermediate (~1 GB per layer at M = 14976).
 It reproduces inductor's lowering of `F.silu(gate) * up` verbatim — one fp32 kernel with a single bf16
 rounding — so it is bitwise identical to the production path; `VLLM_FUSEMLP_CHECK=N` verifies that in situ.
