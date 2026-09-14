@@ -139,7 +139,8 @@ same path as benchmark traffic, so you can paste a long document and watch the n
 
 The page is read-only and sits off the request path, and a hidden tab stops polling altogether. It is one
 self-contained file, [`airace/proxy/dashboard.py`](airace/proxy/dashboard.py), with no CDN and nothing to
-install.
+install. `python3 airace/tools/test_console.py` renders it and checks both of its routes in about a
+second, with no GPU, no engine and no weights.
 
 ---
 
