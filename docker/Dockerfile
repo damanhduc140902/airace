@@ -1067,6 +1067,20 @@ ENTRYPOINT ["./sagemaker-entrypoint.sh"]
 
 FROM vllm-openai-base AS vllm-openai
 
+# [airace] Four of humming-kernels' 56 headers are patched: producer warp specialisation, the dropped
+# weight-scale re-loads, a shallower wgmma wait and the stream-K quota. They are header-only and
+# JIT-compiled at run time, so replacing the files is the whole install. Without this the image serves
+# stock Humming kernels, and the tile tables in vllm/airace/configs/humming_tuned_h200.json were
+# measured with the patches applied, so they stop matching the kernels they select for.
+# docker/Dockerfile.airace does the same for the overlay image; keep the two in step.
+COPY third_party/humming-kernels-patch/humming/ /tmp/airace-humming/
+RUN set -eu; \
+    inc="$(python3 -c 'import importlib.util, os; s = importlib.util.find_spec("humming"); print(os.path.join(os.path.dirname(s.origin), "include", "humming"))')"; \
+    [ -d "$inc" ] || { echo "[airace] humming include directory not found at $inc"; exit 1; }; \
+    cp -r /tmp/airace-humming/. "$inc/"; \
+    rm -rf /tmp/airace-humming; \
+    echo "[airace] patched Humming headers installed into $inc"
+
 # To run the image as non-root, either build the `vllm-openai-nonroot` target
 # below, or in a derived Dockerfile uncomment the following line and ensure
 # any additional layers chgrp-0 / chmod-g+rwX paths they write to. The `vllm`

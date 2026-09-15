@@ -166,7 +166,8 @@ Measured with the organizers' command: concurrency 20, 900 seconds, one H200.
 | Errors and preemptions | 0 | 0 | |
 
 That run is committed at [`airace/results/repo-run/ers.json`](airace/results/repo-run/ers.json) and was
-produced by the scripts above. Repeating the same configuration moves the score by about ±0.004, so any
+produced by the scripts above. A second H200 box, same commit, scored 0.8755 from a clean clone, which
+is committed beside it at [`airace/results/repo-run-2/ers.json`](airace/results/repo-run-2/ers.json). Repeating the same configuration moves the score by about ±0.004, so any
 difference smaller than that is noise rather than a result. Nothing errored, nothing was cancelled and
 nothing was preempted; of the 507 requests, one was over the 2000 ms first-token ceiling and one over the
 50 ms per-token ceiling, and those two components are the only places the score went to nothing.

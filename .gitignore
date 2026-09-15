@@ -260,3 +260,4 @@ csrc/cpu/cpu_attn_dispatch_generated.h
 # force-added.
 airace/results/*
 !airace/results/repo-run/
+!airace/results/repo-run-2/
