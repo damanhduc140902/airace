@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/ERS-0.2327%20%E2%86%92%200.8727-success.svg" alt="ERS 0.2327 to 0.8727">
 </p>
 
-[Overview](#overview) | [Quick Start](#quick-start) | [Serving Console](#serving-console) | [Results](#results) | [How It Works](#how-it-works) | [Docs](airace/docs/)
+[Overview](#overview) | [Quick Start](#quick-start) | [Serving Console](#serving-console) | [Results](#results) | [How It Works](#how-it-works) | [Blog](https://www.linkedin.com/pulse/369-baseline-score-single-h200-our-ai-race-2026-llm-inference-nam-gxwwc/) | [Docs](airace/docs/)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="airace/docs/assets/airace-architecture-dark.svg">
@@ -37,7 +37,8 @@ We worked on three fronts: a rebuilt FP8 attention kernel, a proxy that shortens
 ever sees them, and a set of scheduling and memory fixes. Together they take the score from **0.2327 to
 0.8727** and raise the number of requests served in 900 seconds from **138 to 507**, with no errors.
 
-The engineering write-up is in [`airace/docs/`](airace/docs/): [KERNELS.md](airace/docs/KERNELS.md) for the
+The engineering write-up is the [blog post](https://www.linkedin.com/pulse/369-baseline-score-single-h200-our-ai-race-2026-llm-inference-nam-gxwwc/).
+The detail behind it is in [`airace/docs/`](airace/docs/): [KERNELS.md](airace/docs/KERNELS.md) for the
 attention work, [ALGORITHMS.md](airace/docs/ALGORITHMS.md) for the proxy and the drafter, and
 [SYSTEMS.md](airace/docs/SYSTEMS.md) for scheduling and memory. This README is how to run it.
 

@@ -15,7 +15,12 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "proxy"))
-from aiohttp import web           # noqa: E402
+try:
+    from aiohttp import web       # noqa: E402
+except ImportError:               # the only dependency, and it is already in the serving image
+    sys.exit("this test needs aiohttp: pip install aiohttp  "
+             "(or run it inside the image: docker run --rm -v \"$PWD\":/w:ro -w /w "
+             "--entrypoint python3 airace:0.28.0 airace/tools/test_console.py)")
 import dashboard                  # noqa: E402
 
 cfg = {"keep": 0.2, "scorer": "attn", "backend": "http://127.0.0.1:8001",
