@@ -26,9 +26,17 @@ BASE="${BASE:-vllm/vllm-openai:v0.28.0}"
 D9_MARKER="page_size % kBlockN == 0"
 
 if [ "${FULL:-0}" = 1 ]; then
-  echo "== full source build -> $IMG (this takes 1-2 hours)"
+  # vLLM's setup.py computes ninja's job count as MAX_JOBS // NVCC_THREADS, so raising nvcc_threads
+  # *divides* the parallelism. nvcc --threads only splits work across CUDA architectures and we build
+  # exactly one (9.0a), so anything above 1 buys nothing and costs a factor of itself: the old 12 over 4
+  # gave ninja -j 3 and left 13 of 16 cores idle on the machine we tested this on.
+  JOBS="${MAX_JOBS:-$(nproc)}"
+  NVCC_T="${NVCC_THREADS:-1}"
+  echo "== full source build -> $IMG"
+  echo "   ninja -j $((JOBS / NVCC_T)) on $(nproc) cores. Lower MAX_JOBS if the machine runs out of RAM;"
+  echo "   each concurrent nvcc wants a couple of GB."
   docker build -f docker/Dockerfile --target vllm-openai \
-    --build-arg max_jobs="${MAX_JOBS:-12}" --build-arg nvcc_threads="${NVCC_THREADS:-4}" \
+    --build-arg max_jobs="$JOBS" --build-arg nvcc_threads="$NVCC_T" \
     --build-arg torch_cuda_arch_list="9.0a" -t "$IMG" . || { echo "!! source build failed"; exit 1; }
 else
   docker image inspect "$BASE" >/dev/null 2>&1 || docker pull "$BASE"
