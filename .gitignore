@@ -254,6 +254,10 @@ vllm/grpc/vllm_engine_pb2.pyi
 
 # Ignore generated cpu headers 
 csrc/cpu/cpu_attn_dispatch_generated.h
-airace/results/
+# Benchmark output is local, except the runs the README cites as evidence. The pattern must be
+# `results/*` and not `results/`: git will not descend into an excluded directory, so a trailing
+# slash here makes every negation below dead and the committed runs only exist because they were
+# force-added.
+airace/results/*
 !airace/results/repo-run/
-!airace/results/repo-run/**
+!airace/results/repo-run-8core/
