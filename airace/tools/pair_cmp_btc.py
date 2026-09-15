@@ -1,14 +1,20 @@
 #!/usr/bin/env python3
-"""pair_cmp_btc.py TAG_A TAG_B - pair up every request across two BTC benches (conc 20, mcl 500000)
-and compare TTFT. The BTC version of tools/pair_cmp.py: swaps the artifact path (-btc-c20-mcl500000-)
-and puts s_ttft on the BTC scale (F=100 ms, C=2000 ms) instead of the old 0/6000.
+"""pair_cmp_btc.py TAG_A TAG_B - pair every request across two runs of the official benchmark
+(concurrency 20, max context length 500000) and compare TTFT, scoring s_ttft on the official scale
+(F=100 ms, C=2000 ms).
 
-USE THIS, DO NOT USE THE RAW ERS DELTA: run-to-run noise at the same config is about +/-0.006 ERS,
-so a delta smaller than that threshold is not a signal. Pairing request by request does show it.
+USE THIS, DO NOT USE THE RAW ERS DELTA: run-to-run noise at the same configuration is about +/-0.006
+ERS, so a smaller delta is not a signal. Pairing request by request does show it.
+
+Point R3 at the directory holding the runs; it is read as
+R3/bench/artifacts/<tag>-btc-c<CONC>-mcl<MCL>-s<SEED>/profile_export.jsonl, and a plain
+R3/bench/artifacts/<tag>/ is accepted as well.
 """
 import json, sys, os, statistics as st
 
-BASE = os.environ.get("R3", "/mnt/myvolumea/round3_namle_simulate_ers")
+BASE = os.environ.get("R3", "")
+if not BASE:
+    sys.exit("set R3=/path/to/the/run/tree (it holds bench/artifacts/<tag>/profile_export.jsonl)")
 CONC = os.environ.get("CONCURRENCY", "20")
 MCL = os.environ.get("MAX_CONTEXT_LENGTH", "500000")
 SEED = os.environ.get("SEED", "20260707")

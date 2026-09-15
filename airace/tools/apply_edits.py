@@ -10,8 +10,19 @@ import shutil
 import sys
 
 ROOT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
-B119 = "/mnt/myvolumea/duc-best-11-9"
+# A few steps copy files out of the checkout these edits were developed in, which is not part of this
+# repository. Set AIRACE_SRC to point at it. You almost certainly do not need to: the result of running
+# this script is what this repository already contains.
+SRC_TREE = os.environ.get("AIRACE_SRC", "")
 MARK = "[airace]"
+
+
+def src(*parts):
+    """A path inside the original checkout, or a clear exit if it was not provided."""
+    if not SRC_TREE:
+        sys.exit("this step needs the checkout the edits were developed in: set AIRACE_SRC=/path/to/it.\n"
+                 "A clean clone does not need to run apply_edits.py at all - the edits are already applied.")
+    return os.path.join(SRC_TREE, *parts)
 
 
 def rd(p):
@@ -152,7 +163,7 @@ if MARK not in s:
 P = "vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py"
 s = rd(P)
 if MARK not in s:
-    asd_src = open(os.path.join(B119, "patch/dflashfix_d9_asd2_dec/_asd2_accept.py"), encoding="utf-8").read()
+    asd_src = open(src("patch/dflashfix_d9_asd2_dec/_asd2_accept.py"), encoding="utf-8").read()
     k0 = asd_src.index("_KERNEL_SRC = r'''") + len("_KERNEL_SRC = r'''")
     k1 = asd_src.index("'''", k0)
     kernel = asd_src[k0:k1].strip("\n") + "\n"
@@ -580,7 +591,7 @@ if MARK not in s:
 for f, dst in (("gdn_attn.py", "vllm/v1/attention/backends/gdn_attn.py"),
                ("qwen_gdn_linear_attn.py", "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py")):
     if MARK not in rd(dst):
-        shutil.copy(os.path.join(B119, "patch/gdnmemo_dec2", f), os.path.join(ROOT, dst))
+        shutil.copy(src("patch/gdnmemo_dec2", f), os.path.join(ROOT, dst))
 P = "vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py"
 s = rd(P)
 if MARK not in s:
