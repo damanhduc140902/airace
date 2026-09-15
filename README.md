@@ -171,15 +171,6 @@ difference smaller than that is noise rather than a result. Nothing errored, not
 nothing was preempted; of the 507 requests, one was over the 2000 ms first-token ceiling and one over the
 50 ms per-token ceiling, and those two components are the only places the score went to nothing.
 
-**The score depends on the host CPU, not only on the GPU.** Running this commit end to end on a second
-box, the same H200 but only 8 physical cores, scored **0.7952**. The pipeline behaved identically there:
-prefix hit 88.2 % against 88.6 %, draft acceptance 52.5 % against 53.4 %, 4.68 tokens per forward pass
-against 4.74, and the same 42k prompt tokens per request after pruning. What changed was speed at
-identical work: prefill took 1.43x longer, decode 1.22x, and the queue grew 3.6x, which pushed median
-time to first token from 204 ms to 313 ms and accounts for most of the gap. That run is committed at
-[`airace/results/repo-run-8core/ers.json`](airace/results/repo-run-8core/ers.json). Prefill here does
-real per-step CPU work, so budget cores as well as GPU.
-
 Three findings shaped everything else, and they are the parts worth borrowing:
 
 - **Speculative decoding on its own made things worse**, by 8.4 points. The drafter's weights evict 28.7 %
