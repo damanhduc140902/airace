@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ers_loss.py <profile_export.jsonl> - break down ERS SCORE LOSS on the BTC scale (2026-09-08).
+"""ers_loss.py <profile_export.jsonl> - break down where ERS is lost, on the contest scale (2026-09-08).
 
     ERS = mean_i(0.5*s_ttft + 0.5*s_tpot),  s = clamp((C-x)/(C-F),0,1)^2
     TTFT: F=100 ms  C=2000 ms      TPOT: F=1 ms  C=50 ms
@@ -57,7 +57,7 @@ def main():
         print("no requests in the profiling phase")
         return 1
     ers = sum(0.5 * s(t, F_T, C_T) + 0.5 * s(p, F_P, C_P) for t, p, _, _ in rows) / n
-    print("N=%d (loi/huy=%d, tinh 0 diem)  ERS(BTC)=%.4f" % (n, zero, ers))
+    print("N=%d (failed or cancelled=%d, scoring nothing)  ERS(contest)=%.4f" % (n, zero, ers))
     if zero:
         print("  !! %d requests errored -> %.4f ERS lost outright. Check --max-model-len (see airace/scripts/serve.sh)."
               % (zero, 1.0 * zero / n))
@@ -70,8 +70,8 @@ def main():
             continue
         loss = sum(0.5 * (1 - s(t, F_T, C_T)) for t, _, _, _ in sel) / n
         tot += loss
-        tag = "  <- da kep 1.0" if hi == 100 else ("  <- mat trang" if lo == 2000 else "")
-        print("  TTFT %5d-%-7s : %4d req (%4.1f%%)  mat %.4f  | ISL tb %7.0f OSL tb %6.0f%s"
+        tag = "  <- clamped at 1.0" if hi == 100 else ("  <- scored nothing" if lo == 2000 else "")
+        print("  TTFT %5d-%-7s : %4d req (%4.1f%%)  lost %.4f  | ISL avg %7.0f OSL avg %6.0f%s"
               % (lo, "inf" if hi > 10 ** 8 else hi, len(sel), 100 * len(sel) / n, loss,
                  sum(r[2] for r in sel) / len(sel), sum(r[3] for r in sel) / len(sel), tag))
     print("  -> tong mat tu TTFT: %.4f" % tot)
@@ -94,7 +94,7 @@ def main():
         sel = sorted(r[0] for r in rows if lo <= r[2] < hi)
         if not sel:
             continue
-        print("  ISL %6d-%-8s : %4d req  TTFT p50 %6.0f p90 %6.0f max %6.0f  | chet(>2s) %d"
+        print("  ISL %6d-%-8s : %4d req  TTFT p50 %6.0f p90 %6.0f max %6.0f  | dead(>2s) %d"
               % (lo, "inf" if hi > 10 ** 8 else hi, len(sel), sel[len(sel) // 2],
                  sel[min(len(sel) - 1, int(.9 * len(sel)))], sel[-1],
                  sum(1 for x in sel if x > 2000)))

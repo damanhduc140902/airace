@@ -67,12 +67,12 @@ print("delta TTFT (B-A) ms: median %+.0f mean %+.0f ; B nhanh hon o %d/%d"
       % (st.median(d), st.mean(d), sum(1 for x in d if x < 0), len(d)))
 ga = sum(s_ttft(a[k]) for k in common) / len(common)
 gb = sum(s_ttft(b[k]) for k in common) / len(common)
-print("s_ttft (thang BTC 100/2000) tren cap ghep: A %.4f  B %.4f  (delta %+.4f ERS)"
+print("s_ttft (contest scale 100/2000) over the paired requests: A %.4f  B %.4f  (delta %+.4f ERS)"
       % (ga, gb, gb - ga))
-print("  chet >2s: A %d  B %d   | kep <=100ms: A %d  B %d"
+print("  dead >2s: A %d  B %d   | clamped <=100ms: A %d  B %d"
       % (sum(1 for k in common if a[k] > 2000), sum(1 for k in common if b[k] > 2000),
          sum(1 for k in common if a[k] <= 100), sum(1 for k in common if b[k] <= 100)))
-print("top cai thien (cid, kind, outer, turn, isl, A->B):")
+print("biggest improvements (cid, kind, outer, turn, isl, A->B):")
 for k in common[:8]:
     print("  %s %s oi%d t%d isl=%s  %.0f -> %.0f"
           % (k[0][:8], (k[1] or "")[5:], k[2], k[3], k[4], a[k], b[k]))

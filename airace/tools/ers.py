@@ -142,10 +142,10 @@ def main():
                     help="TPOT floor of the SIMULATE scale, ms (default 0 = lowest possible)")
     ap.add_argument("--c-tpot", type=float, default=100.0)
     ap.add_argument("--f-ttft-btc", type=float, default=100.0,
-                    help="TTFT floor of the BTC scale, ms (published by BTC 2026-09-08)")
+                    help="TTFT floor of the contest scale, ms (published 2026-09-08)")
     ap.add_argument("--c-ttft-btc", type=float, default=2000.0)
     ap.add_argument("--f-tpot-btc", type=float, default=1.0,
-                    help="TPOT floor of the BTC scale, ms")
+                    help="TPOT floor of the contest scale, ms")
     ap.add_argument("--c-tpot-btc", type=float, default=50.0)
     ap.add_argument("--gamma", type=float, default=2.0)
     ap.add_argument("--w", type=float, default=0.5)
@@ -185,8 +185,8 @@ def main():
     print()
     print("  SCALES (only the floor changes; the ceiling is the same on all of them):")
     for s in scales:
-        mark = ("  <== CHINH (BTC cong bo 2026-09-08)" if s.name == "btc"
-                else "  (gia lap cu, san 0 - chi de so nguoc so cu)"
+        mark = ("  <== THE ONE THAT COUNTS (published 2026-09-08)" if s.name == "btc"
+                else "  (old simulated scale, floor 0 - only for comparing against older numbers)"
                 if s.name == "simulate" else "")
         print("    " + str(s) + mark)
     print()
@@ -195,8 +195,8 @@ def main():
     print("  ERS SCORE  (= the mean over requests, NOT a percentile)")
     print("=" * 104)
     print("  %-24s %5s %5s | %9s %9s %9s %9s | %7s %7s | %s %s"
-          % ("run", "N", "ZERO", "BTC", "simulate", "official", "strict",
-             "s_ttft", "s_tpot", "kep@1.0 t/p", "chet t/p"))
+          % ("run", "N", "ZERO", "contest", "simulate", "official", "strict",
+             "s_ttft", "s_tpot", "clamp@1.0 t/p", "dead t/p"))
     print("  " + "-" * 116)
     for r in rows:
         b = r["sc"]["btc"]
@@ -207,7 +207,7 @@ def main():
                  b["s_ttft"], b["s_tpot"],
                  b["sat_ttft"], b["sat_tpot"], b["dead_ttft"], b["dead_tpot"]))
     print("  (s_ttft / s_tpot / clamped@1.0 / dead are all on the official scale)")
-    print("  ZERO = request loi/huy (4xx do vuot max-model-len, timeout...) -> tinh 0 diem.")
+    print("  ZERO = a failed or cancelled request (4xx past max-model-len, timeout, ...). It scores nothing.")
 
     print()
     print("=" * 104)
@@ -233,18 +233,18 @@ def main():
         if not tot:
             continue
         if s["sat_ttft"] or s["sat_tpot"]:
-            print("  [%s] thang BTC: %d/%d request da kep TTFT@1.0 (<=%gms), %d/%d kep TPOT@1.0 (<=%gms)."
+            print("  [%s] contest scale: %d/%d requests already clamped at TTFT@1.0 (<=%gms), %d/%d at TPOT@1.0 (<=%gms)."
                   % (r["run"], s["sat_ttft"], tot, btc.f_ttft,
                      s["sat_tpot"], tot, btc.f_tpot))
             print("    -> a clamped request cannot score any higher; further work only pays on the rest.")
         else:
-            print("  [%s] thang BTC: 0 request kep 1.0" % r["run"])
+            print("  [%s] contest scale: no request is clamped at 1.0" % r["run"])
         if s["dead_ttft"] or s["dead_tpot"]:
-            print("    MAT TRANG (thang BTC): %d/%d request TTFT=0 diem (>%gms), %d/%d TPOT=0 diem (>%gms)."
+            print("    SCORED NOTHING (contest scale): %d/%d requests at TTFT=0 (>%gms), %d/%d at TPOT=0 (>%gms)."
                   % (s["dead_ttft"], tot, btc.c_ttft,
                      s["dead_tpot"], tot, btc.c_tpot))
         sim = r["sc"]["simulate"]
-        print("    Doi chieu thang gia lap cu (C 6000/100): ERS %.4f -> chenh %+.4f so thang BTC."
+        print("    On the old simulated scale (C 6000/100): ERS %.4f, i.e. %+.4f against the contest one."
               % (sim["ers"], sim["ers"] - s["ers"]))
     print("=" * 104)
 
