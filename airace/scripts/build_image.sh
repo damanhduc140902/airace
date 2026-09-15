@@ -3,7 +3,7 @@
 #
 #   bash airace/scripts/build_image.sh            # overlay (2 minutes): official vLLM v0.28.0 image
 #                                                 # + our Python tree + the patched Humming headers
-#   FULL=1 bash airace/scripts/build_image.sh      # from source (1-2 hours): also builds every CUDA
+#   FULL=1 bash airace/scripts/build_image.sh      # from source (43 min on 16 cores): also builds every CUDA
 #                                                 # extension, including the FA3 kernel of third_party/
 #
 # The overlay is the fast path: the C++/CUDA extensions of the official image are untouched, so the only

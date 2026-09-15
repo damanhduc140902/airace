@@ -49,8 +49,9 @@ attention work, [ALGORITHMS.md](airace/docs/ALGORITHMS.md) for the proxy and the
 You need one H200 141 GB (driver 580.x), Docker with the NVIDIA container runtime, and roughly 200 GB of
 host RAM for the CPU KV offload store. Your user must be in the `docker` group: the scripts call `docker`
 directly, and running them under `sudo` would look for the weights in root's home rather than yours. For
-disk, allow about 35 GB for the three checkpoints and 25 GB more for the runtime image, or around 150 GB
-if you take the `FULL=1` source build. Steps 2 and 6 expect `hf` and `aiperf` on your `PATH`.
+disk, allow about 35 GB for the three checkpoints and 25 GB more for the runtime image. The `FULL=1`
+source build wants roughly 85 GB on top of the checkpoints, most of it build cache you can reclaim
+afterwards with `docker builder prune`. Steps 2 and 6 expect `hf` and `aiperf` on your `PATH`.
 
 ### 1. Clone
 
@@ -75,7 +76,7 @@ uses to score prompts.
 ### 3. Build
 
 ```bash
-FULL=1 bash airace/scripts/build_image.sh      # from source, 1-2 hours, includes our attention kernel
+FULL=1 bash airace/scripts/build_image.sh      # from source, ~45 min on 16 cores, kernel included
 ```
 
 There is also a fast path that layers our Python code on top of the official vLLM image in about fifteen
