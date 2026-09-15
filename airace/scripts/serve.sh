@@ -32,7 +32,21 @@ MAX_GB=$(( (AVAIL_MB / 1024 - 45) * 100 / 103 ))
 [ "$OFFLOAD_GB" -gt "$MAX_GB" ] && { echo "-- host RAM ${AVAIL_MB} MiB -> kv-offloading-size $OFFLOAD_GB -> $MAX_GB GiB"; OFFLOAD_GB=$MAX_GB; }
 SHM_GB=$(( OFFLOAD_GB * 103 / 100 + 6 ))
 
-rm -rf "$CACHE"; mkdir -p "$CACHE" "$HOME/cache/triton" "$HOME/cache/humming-jit"
+# The Humming and Triton caches hold kernels compiled from source baked into the image: the patched
+# humming-kernels headers, and our Triton kernels. A single shared directory lets one image reuse
+# kernels another image compiled, which silently hides a change to either - so key them by image id.
+IMG_ID="$(docker image inspect -f '{{.Id}}' "$IMG" 2>/dev/null | cut -d: -f2 | cut -c1-12)"
+KCACHE="$HOME/cache/img-${IMG_ID:-unknown}"
+# The engine runs as root in the container and leaves root-owned files in $CACHE, which a plain rm
+# cannot remove: it would print permission errors and then serve on a cache another image compiled.
+# Delete it the way it was created, from inside a container, and only then rebuild the directories.
+if [ -d "$CACHE" ]; then
+  docker run --rm -v "$(dirname "$CACHE")":/parent --entrypoint sh "$IMG" \
+    -c "rm -rf '/parent/$(basename "$CACHE")'" >/dev/null 2>&1 || true
+fi
+rm -rf "$CACHE" 2>/dev/null || true
+[ -e "$CACHE" ] && die "could not clear $CACHE; remove it by hand (sudo rm -rf '$CACHE') and retry"
+mkdir -p "$CACHE" "$KCACHE/triton" "$KCACHE/humming-jit"
 
 VPORT="$FRONT"; [ "$PROXY" = 1 ] && VPORT="$BACKEND_PORT"
 
@@ -66,8 +80,8 @@ for v in $(compgen -e | grep -E '^(VLLM_|DG_X_)' || true); do ENVS+=(-e "$v=${!v
 MOUNTS=(-v "$MODEL":/models/Qwen3.8-27B-FP8:ro
         -v "$DRAFT":/models/Qwen3.8-27B-DFlash2:ro
         -v "$CACHE":/root/.cache/vllm
-        -v "$HOME/cache/triton":/root/.triton
-        -v "$HOME/cache/humming-jit":/root/.humming
+        -v "$KCACHE/triton":/root/.triton
+        -v "$KCACHE/humming-jit":/root/.humming
         )
 # The FA3 kernel: mounted when a build of it is on disk (the overlay image ships the stock one), and
 # simply left alone for a FULL=1 source build, where the image already contains ours.

@@ -167,7 +167,12 @@ Measured with the organizers' command: concurrency 20, 900 seconds, one H200.
 
 That run is committed at [`airace/results/repo-run/ers.json`](airace/results/repo-run/ers.json) and was
 produced by the scripts above. A second H200 box, same commit, scored 0.8755 from a clean clone, which
-is committed beside it at [`airace/results/repo-run-2/ers.json`](airace/results/repo-run-2/ers.json). Repeating the same configuration moves the score by about ±0.004, so any
+is committed beside it at [`airace/results/repo-run-2/ers.json`](airace/results/repo-run-2/ers.json).
+
+Both of those served the attention kernel as a mounted `.so`. Building it into the image with `FULL=1`
+instead reaches **0.8615** on the same box
+([`airace/results/repo-run-src/ers.json`](airace/results/repo-run-src/ers.json)): the same decode speed,
+about 6 % more prefill time. If you are reproducing the headline number, mount the kernel. Repeating the same configuration moves the score by about ±0.004, so any
 difference smaller than that is noise rather than a result. Nothing errored, nothing was cancelled and
 nothing was preempted; of the 507 requests, one was over the 2000 ms first-token ceiling and one over the
 50 ms per-token ceiling, and those two components are the only places the score went to nothing.

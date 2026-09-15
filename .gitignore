@@ -261,3 +261,4 @@ csrc/cpu/cpu_attn_dispatch_generated.h
 airace/results/*
 !airace/results/repo-run/
 !airace/results/repo-run-2/
+!airace/results/repo-run-src/
