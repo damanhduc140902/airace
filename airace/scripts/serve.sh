@@ -17,6 +17,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 
 [ -f "$MODEL/config.json" ]  || die "target checkpoint not found: $MODEL (set MODEL=...)"
 [ -f "$DRAFT/config.json" ]  || die "DFlash2 drafter not found: $DRAFT (set DRAFT=...; hf download z-lab/Qwen3.8-27B-DFlash2)"
+docker info >/dev/null 2>&1 || die "cannot reach the Docker daemon. If that is a permission error, put yourself in the docker group (sudo usermod -aG docker \$USER) and log in again. Do not use sudo for these scripts: it moves MODEL, DRAFT and HFC to root's home and the weights you downloaded will not be found."
 docker image inspect "$IMG" >/dev/null 2>&1 || die "image $IMG not found (build it: bash airace/scripts/build_image.sh)"
 
 echo "== airace serve: image=$IMG  proxy=$PROXY keep=$KEEP  asd_b=${VLLM_ASD_B:-16} ngram=${VLLM_NGRAM_N:-6} dec=$DEC  ($(date -u +%H:%M:%S) UTC)"
@@ -74,11 +75,22 @@ if [ -n "${FA_SO:-}" ] && [ -f "$FA_SO" ]; then
   MOUNTS+=(-v "$FA_SO":/usr/local/lib/python3.12/dist-packages/vllm/vllm_flash_attn/_vllm_fa3_C.abi3.so:ro)
   FA_DESC="$(basename "$FA_SO")"
 else
-  FA_DESC="built into $IMG"
-  echo "-- no kernel file at ${FA_SO:-<unset>}, using the one inside the image."
-  echo "   Correct for a FULL=1 source build. On the overlay image it means the STOCK vLLM kernel:"
-  echo "   no D9 layout and two-level accumulation on, which is 2-3x slower on attention."
-  echo "   Build ours with: bash airace/scripts/build_kernel.sh"
+  # Whatever is in the image is what we serve. A FULL=1 build has ours; the overlay image has the
+  # stock kernel, which cannot read the D9 column-major V cache - with VLLM_FA_D9 left at its default
+  # of 1 the engine aborts rather than merely running slower. So probe the image and turn D9 off.
+  # The marker is the D9 runtime guard's text; upstream FA3 exports the Vcolmajor symbols too, so a
+  # symbol check would call a stock kernel ours (see airace/scripts/build_image.sh).
+  if docker run --rm --entrypoint bash "$IMG" -c 'so=$(ls /usr/local/lib/python3.12/dist-packages/vllm/vllm_flash_attn/_vllm_fa3_C*.so 2>/dev/null | head -1); [ -n "$so" ] && strings -a "$so" | grep -qF "page_size % kBlockN == 0"' 2>/dev/null; then
+    FA_DESC="D9, compiled into $IMG"
+  else
+    FA_DESC="stock kernel in $IMG, D9 off"
+    ENVS+=(-e VLLM_FA_D9=0)
+    echo "-- no kernel file at ${FA_SO:-<unset>}, and $IMG carries the STOCK FA3 kernel."
+    echo "   Starting with VLLM_FA_D9=0. The stock kernel cannot read our column-major V cache, so"
+    echo "   leaving D9 on would kill the engine, not just slow it down. Attention is 2-3x slower"
+    echo "   and the score will be well below the one in the README."
+    echo "   For the real kernel: bash airace/scripts/build_kernel.sh   (or FULL=1 build_image.sh)"
+  fi
 fi
 if [ "${VLLM_FIX_K2:-0}" = 1 ]; then
   [ -f "$DGX_SO" ] || die "VLLM_FIX_K2=1 needs the patched DeepGEMM build at $DGX_SO (see third_party/deepgemm-k2/README.md)"
@@ -102,7 +114,7 @@ done
 
 echo
 echo "===== airace switches confirmed in the engine log ====="
-docker logs "$NAME" 2>&1 | grep -aE "\[airace\]|\[humming\]|\[d9\]|\[asd\]|\[ngram\]|\[gdncg\]|\[ptail\]|\[fusemlp\]|\[fastquant\]|\[k2\]|GPU KV cache size|Maximum concurrency|speculative_config=Spec" \
+docker logs "$NAME" 2>&1 | grep -aE "\[airace\]|\[ptail\]|\[gdnmemo2\]|GPU KV cache size|Maximum concurrency|speculative_config=Spec" \
   | sed 's/\x1b\[[0-9;]*m//g' | cut -c1-170 | sort -u | head -30
 
 if [ "$PROXY" != 1 ]; then

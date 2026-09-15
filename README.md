@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/ERS-0.2327%20%E2%86%92%200.8727-success.svg" alt="ERS 0.2327 to 0.8727">
 </p>
 
-[Overview](#overview) | [Quick Start](#quick-start) | [Serving Console](#serving-console) | [Results](#results) | [How It Works](#how-it-works) | [Blog](https://www.linkedin.com/pulse/draft/preview/7505112105193250816)
+[Overview](#overview) | [Quick Start](#quick-start) | [Serving Console](#serving-console) | [Results](#results) | [How It Works](#how-it-works) | [Docs](airace/docs/)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="airace/docs/assets/airace-architecture-dark.svg">
@@ -37,15 +37,19 @@ We worked on three fronts: a rebuilt FP8 attention kernel, a proxy that shortens
 ever sees them, and a set of scheduling and memory fixes. Together they take the score from **0.2327 to
 0.8727** and raise the number of requests served in 900 seconds from **138 to 507**, with no errors.
 
-The engineering write-up is in the [blog post](https://www.linkedin.com/pulse/draft/preview/7505112105193250816).
-This README is how to run it.
+The engineering write-up is in [`airace/docs/`](airace/docs/): [KERNELS.md](airace/docs/KERNELS.md) for the
+attention work, [ALGORITHMS.md](airace/docs/ALGORITHMS.md) for the proxy and the drafter, and
+[SYSTEMS.md](airace/docs/SYSTEMS.md) for scheduling and memory. This README is how to run it.
 
 ---
 
 ## Quick Start
 
-You need one H200 141 GB (driver 580.x), Docker with the NVIDIA container runtime, roughly 200 GB of host
-RAM for the CPU KV offload store, and 60 GB of free disk.
+You need one H200 141 GB (driver 580.x), Docker with the NVIDIA container runtime, and roughly 200 GB of
+host RAM for the CPU KV offload store. Your user must be in the `docker` group: the scripts call `docker`
+directly, and running them under `sudo` would look for the weights in root's home rather than yours. For
+disk, allow about 35 GB for the three checkpoints and 25 GB more for the runtime image, or around 150 GB
+if you take the `FULL=1` source build. Steps 2 and 6 expect `hf` and `aiperf` on your `PATH`.
 
 ### 1. Clone
 
@@ -75,7 +79,8 @@ FULL=1 bash airace/scripts/build_image.sh      # from source, 1-2 hours, include
 
 There is also a fast path that layers our Python code on top of the official vLLM image in about fifteen
 seconds. It does not contain our attention kernel, so either build that once or copy one you already have
-into `third_party/prebuilt/`:
+to `third_party/prebuilt/_vllm_fa3_C.d9.so`, creating the directory first. That exact name is what
+`serve.sh` looks for; to use any other path, pass `FA_SO=/path/to/kernel.so`.
 
 ```bash
 bash airace/scripts/build_image.sh             # fast path

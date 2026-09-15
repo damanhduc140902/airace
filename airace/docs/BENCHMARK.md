@@ -53,7 +53,7 @@ Two properties decide what is worth optimizing:
   1,999 ms is worth nothing. On our final run, rescuing *every* dead request to exactly the ceiling would
   add **+0.0000**. Effort belongs in the 250–2,000 ms band, where the loss actually lives.
 * **There is a real floor.** A request faster than 100 ms is clamped at 1.0. At the final configuration
-  105 of 505 requests are already clamped, so further TTFT work only pays on the rest. This is why
+  102 of 507 requests are already clamped, so further TTFT work only pays on the rest. This is why
   `airace/tools/ers.py` prints a *sensitivity* line (a uniform −50 ms is worth +0.0167, −100 ms +0.0305)
   rather than raw latency deltas.
 
